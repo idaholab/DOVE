@@ -167,6 +167,9 @@ def test_source_with_valid_ramp_settings():
     [
         ({"ramp_limit": 1.1}, "ramp_limit"),
         ({"ramp_freq": -1}, "ramp_freq"),
+        ({"ramp_freq": 0.5}, "must be an integer"),
+        ({"flexibility": "fixed", "ramp_limit": 0.2}, "fixed flexibility"),
+        ({"flexibility": "fixed", "ramp_freq": 2}, "fixed flexibility"),
     ],
 )
 def test_source_bad_ramp_values_raise(bad_kwargs, msg_substr):
@@ -299,6 +302,9 @@ def test_sink_with_valid_ramp_settings():
     [
         ({"ramp_limit": 1.1}, "ramp_limit"),
         ({"ramp_freq": -1}, "ramp_freq"),
+        ({"ramp_freq": 0.5}, "must be an integer"),
+        ({"flexibility": "fixed", "ramp_limit": 0.2}, "fixed flexibility"),
+        ({"flexibility": "fixed", "ramp_freq": 2}, "fixed flexibility"),
     ],
 )
 def test_sink_bad_ramp_values_raise(bad_kwargs, msg_substr):
@@ -334,6 +340,9 @@ def test_converter_with_valid_ramp_settings():
     [
         ({"ramp_limit": 1.1}, "ramp_limit"),
         ({"ramp_freq": -1}, "ramp_freq"),
+        ({"ramp_freq": 0.5}, "must be an integer"),
+        ({"flexibility": "fixed", "ramp_limit": 0.2}, "fixed flexibility"),
+        ({"flexibility": "fixed", "ramp_freq": 2}, "fixed flexibility"),
     ],
 )
 def test_converter_bad_ramp_values_raise(bad_kwargs, msg_substr):

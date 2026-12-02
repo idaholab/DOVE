@@ -125,6 +125,7 @@ class Component(ABC):
         9. Checks that all cashflows are CashFlow instances
         10. Checks that the minimum activity of the component is less than the capacity by timestep
         11. Validates ramp_limit and ramp_freq values
+        12. Rejects ramp settings combined with fixed flexibility
 
         Raises
         ------
@@ -146,6 +147,10 @@ class Component(ABC):
             raise ValueError(
                 f"{self.name}: 'ramp_limit'={self.ramp_limit} is outside the range [0, 1].",
             )
+        # ramp_freq counts timesteps, so it must be a whole number
+        if isinstance(self.ramp_freq, bool) or not isinstance(self.ramp_freq, (int, np.integer)):
+            raise ValueError(f"{self.name}: 'ramp_freq'={self.ramp_freq} must be an integer")
+        
         if self.ramp_freq < 0:
             raise ValueError(f"{self.name}: 'ramp_freq'={self.ramp_freq} must be positive")
 
@@ -153,6 +158,14 @@ class Component(ABC):
         if self.flexibility not in ("flex", "fixed"):
             raise ValueError(
                 f"{self.name}: flexibility must be 'flex' or 'fixed', got {self.flexibility}"
+            )
+
+        # components with fixed dispatch cannot have ramp limits or ramp freq, infeasible system of eqs.
+        if self.flexibility == "fixed" and (self.ramp_limit < 1.0 or self.ramp_freq > 0):
+            raise ValueError(
+                f"{self.name}: ramping ('ramp_limit'/'ramp_freq') cannot be combined with "
+                "fixed flexibility, which already pins the component's dispatch. Use "
+                "flexibility='flex' to apply ramp limits, or remove the ramp settings."
             )
 
         # resources
