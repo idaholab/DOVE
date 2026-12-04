@@ -173,9 +173,15 @@ def capacity_rule(
     Returns
     -------
     pyo.Expression
-        The flow's upper-envelope constraint at time ``t``.
+        The flow's upper-envelope constraint at time ``t``, or
+        ``pyo.Constraint.Skip`` for a flow with no capacity or profile (an
+        unbounded flow, pinned only by a transfer function or the resource bus).
     """
     port = _port(m, cname, pkey, direction)
+    if port.capacity is None and port._profile is None:
+        # No envelope: a non-principal converter flow the transfer function pins,
+        # or a deliberately unbounded secondary flow. Nothing to bound here.
+        return pyo.Constraint.Skip
     cap = port.capacity_at_timestep(t)
     if port.fixed:
         return m.flow[(cname, pkey, direction), t] == cap
@@ -205,10 +211,10 @@ def minimum_rule(
     -------
     pyo.Expression
         The flow's lower-envelope constraint at time ``t``, or
-        ``pyo.Constraint.Skip`` when the flow is fixed.
+        ``pyo.Constraint.Skip`` when the flow is fixed or has no envelope.
     """
     port = _port(m, cname, pkey, direction)
-    if port.fixed:
+    if port.fixed or (port.capacity is None and port._profile is None):
         return pyo.Constraint.Skip
     return m.flow[(cname, pkey, direction), t] >= port.minimum_at_timestep(t)
 
@@ -244,6 +250,8 @@ def ramp_up_rule(
     if not _ramps_apply(m, cname) or t == m.T.first():
         return pyo.Constraint.Skip
     port = _port(m, cname, pkey, direction)
+    if port.nameplate is None:
+        return pyo.Constraint.Skip
     key = (cname, pkey, direction)
     max_ramp = port.ramp_limit * port.nameplate
     return m.flow[key, t] - m.flow[key, m.T.prev(t)] <= max_ramp
@@ -277,6 +285,8 @@ def ramp_down_rule(
     if not _ramps_apply(m, cname) or t == m.T.first():
         return pyo.Constraint.Skip
     port = _port(m, cname, pkey, direction)
+    if port.nameplate is None:
+        return pyo.Constraint.Skip
     key = (cname, pkey, direction)
     max_ramp = port.ramp_limit * port.nameplate
     return m.flow[key, m.T.prev(t)] - m.flow[key, t] <= max_ramp
