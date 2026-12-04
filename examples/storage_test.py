@@ -10,8 +10,8 @@ if __name__ == "__main__":
     ############################
     ### System Resources
     ############################
-    elec = dc.Resource("electricity")
-    steam = dc.Resource("steam")
+    elec = dc.Resource(name="electricity")
+    steam = dc.Resource(name="steam")
 
     ############################
     ### Time-Series Profiles
@@ -24,61 +24,80 @@ if __name__ == "__main__":
     ### Component Definitions
     ##########################
 
-    # A Source doesn't consume any resources and produces a singular resource.
-    # Notice how `flexibility` is set on this component. A fixed flexibility
-    # indicates that the component will produce `steam` at installed_capacity for each time step.
-    # There are also no cashflows associated with producing steam from the "steamer."
-    steamer = dc.Source(
+    # A Source produces a single resource. A fixed port pins the flow to its
+    # capacity at every timestep. There are no cashflows on producing steam here.
+    steamer = dc.source(
         name="steamer",
-        produces=steam,
-        installed_capacity=100,
-        flexibility="fixed",
+        resource=steam,
+        flow=dc.Port(
+            capacity=100,
+            fixed=True,
+        ),
     )
 
-    # A Storage component doesn't specify a `consumes` and `produces` but defines
-    # a `resource` that its capacity is defined in terms of. A Storage can only store
-    # a singular resource and dispatch it at a later point in time when advantageous.
-    steam_storage = dc.Storage(
+    # A storage holds a single resource (one Reservoir) and dispatches it later
+    # when advantageous.
+    steam_storage = dc.storage(
         name="steam_storage",
         resource=steam,
-        installed_capacity=100,
-        rte=0.9,
+        reservoir=dc.Reservoir(
+            capacity=100,
+            rte=0.9,
+        ),
     )
 
-    # A Converter can consume and produce multiple resources. The mathematical relationship
-    # governing this conversion is specified in the `transfer_fn`.
-    gen = dc.Converter(
+    # A converter consumes and produces resources tied by a transfer function; the
+    # principal (steam) port carries the capacity limit.
+    gen = dc.converter(
         name="generator",
         consumes=[steam],
         produces=[elec],
-        installed_capacity=90,
-        capacity_resource=steam,
-        transfer_fn=dc.RatioTransfer(input_resources={steam: 1.0}, output_resources={elec: 0.5}),
+        principal=dc.Port(
+            resource=steam,
+            capacity=90,
+        ),
+        transfer_fn=dc.RatioTransfer(
+            input_resources={steam: 1.0},
+            output_resources={elec: 0.5},
+        ),
     )
 
-    # A Sink can only consume one resource. These components typically represent
-    # some kind of "grid" or "market" that resources in the system are distributed to.
-    # Revenue cash flows are defined to motivate the optimizer to dispatch resources
-    # to its respective market.
-    market_linear = dc.Sink(
+    # A sink consumes one resource, typically a "grid"/"market" the system serves.
+    # Revenue cashflows motivate the optimizer to dispatch to that market.
+    market_linear = dc.sink(
         name="market_linear",
-        consumes=elec,
-        demand_profile=[2] * len(linear_price),
-        cashflows=[dc.Revenue("esales", price_profile=linear_price)],  # Time Varying Revenue
+        resource=elec,
+        flow=dc.Port(profile=[2] * len(linear_price)),
+        cashflows=[
+            dc.Revenue(
+                name="esales",
+                price_profile=linear_price,
+            )
+        ],  # Time Varying Revenue
     )
 
-    market_spike = dc.Sink(
+    market_spike = dc.sink(
         name="market_spike",
-        consumes=elec,
-        demand_profile=[40] * len(linear_price),
-        cashflows=[dc.Revenue("esales", price_profile=spike_price)],  # Time Varying Revenue
+        resource=elec,
+        flow=dc.Port(profile=[40] * len(linear_price)),
+        cashflows=[
+            dc.Revenue(
+                name="esales",
+                price_profile=spike_price,
+            )
+        ],  # Time Varying Revenue
     )
 
-    steam_offload = dc.Sink(
+    steam_offload = dc.sink(
         name="steam_offload",
-        consumes=steam,
-        demand_profile=[100] * len(linear_price),
-        cashflows=[dc.Revenue("steam_offload", alpha=0.01)],  # Constant Revenue
+        resource=steam,
+        flow=dc.Port(profile=[100] * len(linear_price)),
+        cashflows=[
+            dc.Revenue(
+                name="steam_offload",
+                alpha=0.01,
+            )
+        ],  # Constant Revenue
     )
 
     ############################
@@ -87,7 +106,11 @@ if __name__ == "__main__":
     components = [steamer, steam_storage, gen, market_linear, market_spike, steam_offload]
     resources = [elec, steam]
     dispatch_window = np.arange(0, len(linear_price))
-    sys = dc.System(components, resources, dispatch_window)
+    sys = dc.System(
+        components=components,
+        resources=resources,
+        dispatch_window=dispatch_window,
+    )
     results = sys.solve()
 
     print(results)

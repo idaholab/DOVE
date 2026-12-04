@@ -5,67 +5,76 @@
 import dove.core as dc
 
 if __name__ == "__main__":
-    funding = dc.Resource("funding")
-    labor = dc.Resource("labor")
-    collaboration = dc.Resource("collaboration")
-    work = dc.Resource("work")
+    funding = dc.Resource(name="funding")
+    labor = dc.Resource(name="labor")
+    collaboration = dc.Resource(name="collaboration")
+    work = dc.Resource(name="work")
 
-    funding_source = dc.Source(
+    funding_source = dc.source(
         name="FundingSource",
-        produces=funding,
-        installed_capacity=200,
-        flexibility="fixed",
-    )
-
-    labor_source = dc.Source(
-        name="LaborSource",
-        produces=labor,
-        installed_capacity=500,
-        flexibility="fixed",
-    )
-
-    collaboration_source = dc.Source(
-        name="CollaborationSource",
-        produces=collaboration,
-        installed_capacity=100,
-        flexibility="fixed",
-    )
-
-    collaboration_source = dc.Source(
-        name="CollaborationSource",
-        produces=collaboration,
-        installed_capacity=100,
-        flexibility="fixed",
-    )
-
-    balance_ratio_1 = dc.Converter(
-        name="BalanceRatio1",
-        consumes=[funding],
-        produces=[work],
-        capacity_resource=funding,
-        installed_capacity=100,
-        transfer_fn=dc.RatioTransfer(input_resources={funding: 1.0}, output_resources={work: 0.25}),
-    )
-
-    balance_ratio_2 = dc.Converter(
-        name="BalanceRatio2",
-        consumes=[collaboration],
-        produces=[funding, work],
-        installed_capacity=100,
-        capacity_resource=collaboration,
-        transfer_fn=dc.RatioTransfer(
-            input_resources={collaboration: 1.0}, output_resources={funding: 0.2, work: 0.1}
+        resource=funding,
+        flow=dc.Port(
+            capacity=200,
+            fixed=True,
         ),
     )
 
-    quadratic = dc.Converter(
+    labor_source = dc.source(
+        name="LaborSource",
+        resource=labor,
+        flow=dc.Port(
+            capacity=500,
+            fixed=True,
+        ),
+    )
+
+    collaboration_source = dc.source(
+        name="CollaborationSource",
+        resource=collaboration,
+        flow=dc.Port(
+            capacity=100,
+            fixed=True,
+        ),
+    )
+
+    balance_ratio_1 = dc.converter(
+        name="BalanceRatio1",
+        consumes=[funding],
+        produces=[work],
+        principal=dc.Port(
+            resource=funding,
+            capacity=100,
+        ),
+        transfer_fn=dc.RatioTransfer(
+            input_resources={funding: 1.0},
+            output_resources={work: 0.25},
+        ),
+    )
+
+    balance_ratio_2 = dc.converter(
+        name="BalanceRatio2",
+        consumes=[collaboration],
+        produces=[funding, work],
+        principal=dc.Port(
+            resource=collaboration,
+            capacity=100,
+        ),
+        transfer_fn=dc.RatioTransfer(
+            input_resources={collaboration: 1.0},
+            output_resources={funding: 0.2, work: 0.1},
+        ),
+    )
+
+    quadratic = dc.converter(
         name="Quadratic",
         consumes=[funding, labor],
         produces=[work],
-        capacity_resource=funding,
-        installed_capacity=100,
+        principal=dc.Port(
+            resource=funding,
+            capacity=100,
+        ),
         transfer_fn=dc.PolynomialTransfer(
-            [
+            terms=[
                 (0.9, {funding: 1}),
                 (1, {labor: 1}),
                 (1e-6, {funding: 1, labor: 2}),
@@ -73,31 +82,47 @@ if __name__ == "__main__":
         ),
     )
 
-    work_sink = dc.Sink(
+    work_sink = dc.sink(
         name="Milestones",
-        consumes=work,
-        demand_profile=[6e3],
-        cashflows=[dc.Revenue("proposals", alpha=1.0)],
+        resource=work,
+        flow=dc.Port(profile=[6e3]),
+        cashflows=[
+            dc.Revenue(
+                name="proposals",
+                alpha=1.0,
+            )
+        ],
     )
 
-    funding_sink = dc.Sink(
+    funding_sink = dc.sink(
         name="Outsource",
-        consumes=funding,
-        demand_profile=[150],
-        cashflows=[dc.Cost("contracts", alpha=1.0)],
+        resource=funding,
+        flow=dc.Port(profile=[150]),
+        cashflows=[
+            dc.Cost(
+                name="contracts",
+                alpha=1.0,
+            )
+        ],
     )
 
-    labor_sink = dc.Sink(
+    labor_sink = dc.sink(
         name="BusyWork",
-        consumes=labor,
-        demand_profile=[500],
-        cashflows=[dc.Cost("other_work", alpha=1.0)],
+        resource=labor,
+        flow=dc.Port(profile=[500]),
+        cashflows=[
+            dc.Cost(
+                name="other_work",
+                alpha=1.0,
+            )
+        ],
     )
 
     sys = dc.System(
         components=[
             funding_source,
             labor_source,
+            collaboration_source,
             balance_ratio_1,
             balance_ratio_2,
             quadratic,

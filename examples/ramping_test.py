@@ -10,14 +10,15 @@ and tests the implementation of both ramp rate and ramp frequency constraints.
 import numpy as np
 
 from dove.core import (
-    Converter,
-    Cost,
+    Port,
     RatioTransfer,
     Resource,
-    Sink,
-    Source,
     System,
+    converter,
+    sink,
+    source,
 )
+from dove.core.cashflow import Cost
 
 # Constants
 BOP_CAPACITY = 200
@@ -39,51 +40,62 @@ def create_test_system(with_ramping=True):
     System
         A DOVE System object configured for ramping test
     """
-    # Time periods - 24 hours
+    # Time periods
     hours = list(range(11))
 
     # Create resources
     steam = Resource("steam")
     electricity = Resource("electricity")
 
-    # Time Series Grid Demand
-
-    npp = Source(
+    npp = source(
         name="npp",
-        produces=steam,
-        installed_capacity=700,
+        resource=steam,
+        flow=Port(capacity=700),
     )
 
-    npp_bop = Converter(
+    # The converter's principal (electricity) port carries any ramp limits.
+    bop_port = Port(
+        resource=electricity,
+        capacity=BOP_CAPACITY,
+    )
+    if with_ramping:
+        # Generator can ramp 50% of capacity per time period.
+        bop_port.ramp_limit = RAMP_LIMIT
+        bop_port.ramp_freq = RAMP_FREQ
+
+    npp_bop = converter(
         name="npp_bop",
         consumes=[steam],
         produces=[electricity],
-        installed_capacity=BOP_CAPACITY,
-        capacity_resource=electricity,
+        principal=bop_port,
         transfer_fn=RatioTransfer(
-            input_resources={steam: 1.0}, output_resources={electricity: 0.333}
+            input_resources={steam: 1.0},
+            output_resources={electricity: 0.333},
         ),
     )
 
-    # Apply ramping constraints if requested
-    if with_ramping:
-        # Generator can ramp 50% of capacity per time period
-        npp_bop.ramp_limit = RAMP_LIMIT
-        npp_bop.ramp_freq = RAMP_FREQ
-
-    ngcc = Source(
+    ngcc = source(
         name="ngcc",
-        produces=electricity,
-        installed_capacity=400,
-        cashflows=[Cost(name="ngcc_cost", alpha=0.3)],
+        resource=electricity,
+        flow=Port(capacity=400),
+        cashflows=[
+            Cost(
+                name="ngcc_cost",
+                alpha=0.3,
+            )
+        ],
     )
 
-    # Create a load with varying demand
-    # Demand profile with morning and evening peaks
+    # Create a load with varying demand (morning and evening peaks)
     demand_profile = np.array([1e-5, 200, 200, 300, 100, 100, 1e-5, 200, 400, 200, 1e-5])
 
-    grid = Sink(
-        name="grid", consumes=electricity, demand_profile=demand_profile, flexibility="fixed"
+    grid = sink(
+        name="grid",
+        resource=electricity,
+        flow=Port(
+            profile=demand_profile,
+            fixed=True,
+        ),
     )
 
     # Create and populate the system

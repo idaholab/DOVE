@@ -11,26 +11,46 @@ if __name__ == "__main__":
     prices = np.array([0, 0, 0, 2, 1])
 
     # Resources
-    resrc = dc.Resource("resource")
+    resrc = dc.Resource(name="resource")
 
     # Cashflows
-    sales = dc.Revenue(name="sales", price_profile=prices)
+    sales = dc.Revenue(
+        name="sales",
+        price_profile=prices,
+        driver=("in", resrc),
+    )
 
-    # Components
-    src = dc.Source(name="source", installed_capacity=2, produces=resrc, flexibility="fixed")
+    # Components. Charge/discharge rates are absolute: the old max_charge_rate=0.25
+    # and max_discharge_rate=0.5 were fractions of the level capacity (4), i.e. 1.0
+    # and 2.0 in flow units.
+    src = dc.source(
+        name="source",
+        resource=resrc,
+        flow=dc.Port(
+            capacity=2,
+            fixed=True,
+        ),
+    )
 
-    storg = dc.Storage(
+    storg = dc.storage(
         name="storage",
         resource=resrc,
-        installed_capacity=4,
-        max_charge_rate=0.25,
-        max_discharge_rate=0.5,
+        reservoir=dc.Reservoir(capacity=4),
+        charge=dc.Port(capacity=1.0),
+        discharge=dc.Port(capacity=2.0),
     )
 
-    sink = dc.Sink(
-        name="sink", consumes=resrc, demand_profile=[10, 10, 10, 10, 10], cashflows=[sales]
+    snk = dc.sink(
+        name="sink",
+        resource=resrc,
+        flow=dc.Port(profile=[10, 10, 10, 10, 10]),
+        cashflows=[sales],
     )
 
-    sys = dc.System([src, storg, sink], [resrc], [0, 1, 2, 3, 4])
-    results = sys.solve()
+    sys = dc.System(
+        components=[src, storg, snk],
+        resources=[resrc],
+        dispatch_window=[0, 1, 2, 3, 4],
+    )
+    results = sys.solve(model_type="price_taker")
     print(results)
