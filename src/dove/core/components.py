@@ -6,18 +6,18 @@
 
 Component ontology for DOVE (PFL — Port-Field Limits).
 
-A component is a set of PORTS (its exchanges with the network) and STORES (its
-internal state), and each one carries the fields that limit it. There are no
+A component is a set of PORTS (its exchanges with the network) and RESERVOIRS
+(its internal state), and each one carries the fields that limit it. There are no
 Source/Sink/Converter/Storage subclasses: a source is a `Component` with one
-"out" port and no store, a storage is an "in" port, an "out" port and one store.
-Nothing in the backend dispatches on component type — it iterates over ports and
-stores — so the factories below are ordinary functions.
+"out" port and no reservoir, a storage is an "in" port, an "out" port and one
+reservoir. Nothing in the backend dispatches on component type — it iterates over
+ports and reservoirs — so the factories below are ordinary functions.
 
 Classes
 -------
     - `Port`: one directed, rate-limited flow, owning the fields that limit it
     - `Reservoir`: internal storage of one resource, with its own level capacity
-    - `Component`: ports + stores + an optional transfer function + cashflows
+    - `Component`: ports + reservoirs + an optional transfer function + cashflows
 
 Factories
 ---------
@@ -235,23 +235,23 @@ class Reservoir:
 @dataclass
 class Component:
     """
-    Ports, stores, a transfer function tying the flows together, and cashflows.
+    Ports, reservoirs, a transfer function tying the flows together, and cashflows.
 
-    A source is a Component with one "out" port and no store; a storage is an
-    "in" port, an "out" port and one store. The backend iterates over ports and
-    stores, so component "type" is purely which ports/stores are present.
+    A source is a Component with one "out" port and no reservoir; a storage is an
+    "in" port, an "out" port and one reservoir. The backend iterates over ports
+    and reservoirs, so component "type" is purely which of them are present.
     """
 
     name: str
     ports: list[Port] = field(default_factory=list)
-    stores: list[Reservoir] = field(default_factory=list)
+    reservoirs: list[Reservoir] = field(default_factory=list)
     transfer_fn: TransferFunc | None = None
     cashflows: list[CashFlow] = field(default_factory=list)
 
     @property
-    def has_store(self) -> bool:
+    def has_reservoir(self) -> bool:
         """Whether this component holds internal state (is a storage)."""
-        return len(self.stores) > 0
+        return len(self.reservoirs) > 0
 
     def ports_by_direction(self, direction: Direction) -> list[Port]:
         """All ports pointing ``direction``."""
@@ -280,7 +280,7 @@ def source(
     *,
     cashflows: Sequence[CashFlow] = (),
 ) -> Component:
-    """One "out" port of ``resource``, limited by ``flow``. No store, no balance."""
+    """One "out" port of ``resource``, limited by ``flow``. No reservoir, no balance."""
     port = flow if flow is not None else Port()
     port.resource = resource
     port.direction = "out"
@@ -338,7 +338,7 @@ def converter(
 def storage(
     name: str,
     resource: Resource,
-    store: Reservoir,
+    reservoir: Reservoir,
     charge: Port | None = None,
     discharge: Port | None = None,
     *,
@@ -346,17 +346,17 @@ def storage(
 ) -> Component:
     """
     An "in" port (charge) + an "out" port (discharge) + one Reservoir. Rates are
-    absolute and default to the store's capacity when omitted (DOVE's rate=1.0).
+    absolute and default to the reservoir's capacity when omitted (DOVE's rate=1.0).
     """
-    store.resource = resource
-    chg = charge if charge is not None else Port(capacity=store.capacity)
-    dis = discharge if discharge is not None else Port(capacity=store.capacity)
+    reservoir.resource = resource
+    chg = charge if charge is not None else Port(capacity=reservoir.capacity)
+    dis = discharge if discharge is not None else Port(capacity=reservoir.capacity)
     chg.resource = resource
     chg.direction = "in"
     dis.resource = resource
     dis.direction = "out"
     return Component(
-        name=name, ports=[chg, dis], stores=[store], cashflows=list(cashflows)
+        name=name, ports=[chg, dis], reservoirs=[reservoir], cashflows=list(cashflows)
     )
 
 

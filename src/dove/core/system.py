@@ -89,9 +89,9 @@ class System:
 
     @property
     def level_keys(self) -> list[tuple[str, str]]:
-        """Every store in the system, keyed ``(component, store_key)``."""
+        """Every reservoir in the system, keyed ``(component, reservoir_key)``."""
         return [
-            (cn, s.key) for cn, comp in self.comp_map.items() for s in comp.stores
+            (cn, r.key) for cn, comp in self.comp_map.items() for r in comp.reservoirs
         ]
 
     @property
@@ -105,19 +105,18 @@ class System:
         }
 
     @property
-    def store_map(self) -> dict[tuple[str, str], Reservoir]:
+    def reservoir_map(self) -> dict[tuple[str, str], Reservoir]:
         """Map each level key to its ``Reservoir`` object (keyed by owning component)."""
         return {
-            (cn, s.key): s for cn, comp in self.comp_map.items() for s in comp.stores
+            (cn, r.key): r for cn, comp in self.comp_map.items() for r in comp.reservoirs
         }
 
     def summary(self) -> None:
         """
         Print a summary of the system configuration.
 
-        Displays information about the number and names of components and resources,
-        categorizes components into storage and non-storage types, and shows
-        the time horizon length.
+        Displays the number and names of components and resources, the counts of
+        flows and reservoirs, and the time horizon length.
         """
         info = {
             "num_components": len(self.components),
@@ -186,8 +185,8 @@ class System:
             raise ValueError("Resource names must be unique!")
 
         # Check that the necessary time series data is available. Each port and
-        # store carries its own envelope series now, so walk those rather than
-        # component-level fields.
+        # reservoir carries its own envelope series now, so walk those rather
+        # than component-level fields.
         time_series_errors = ""
         min_length = max(self.dispatch_window) + 1
 
@@ -203,9 +202,9 @@ class System:
             for p in comp.ports:
                 for label in ("capacity_factor", "min_capacity_factor", "profile", "min_profile"):
                     time_series_errors += _check(f"{comp.name}.{p.key}", label, getattr(p, label))
-            for s in comp.stores:
+            for r in comp.reservoirs:
                 for label in ("capacity_factor", "min_capacity_factor"):
-                    time_series_errors += _check(f"{comp.name}.{s.key}", label, getattr(s, label))
+                    time_series_errors += _check(f"{comp.name}.{r.key}", label, getattr(r, label))
             for cf in comp.cashflows:
                 time_series_errors += _check(comp.name, f"{cf.name} price_profile", cf.price_profile)
 
