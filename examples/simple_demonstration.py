@@ -5,7 +5,11 @@ Demonstrates a minimal example of using DOVE. See images/energy_flow_diagram_min
 for a diagram of resource flows in the system set up here.
 """
 
+from pathlib import Path
+
 import dove.core as dc
+
+OUTPUT_DIR = Path(__file__).parent / "output"
 
 steam = dc.Resource(name="steam")
 elec = dc.Resource(name="electricity")
@@ -63,5 +67,5 @@ sys = dc.System(
 )
 results = sys.solve(model_type="price_taker")
 print(results)
-with open("simple_demo.csv", "w") as f:
-    f.write(results.to_csv())
+OUTPUT_DIR.mkdir(exist_ok=True)
+results.to_csv(OUTPUT_DIR / "simple_demo.csv")

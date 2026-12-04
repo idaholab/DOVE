@@ -2,7 +2,11 @@
 # ALL RIGHTS RESERVED
 """ """
 
+from pathlib import Path
+
 import dove.core as dc
+
+OUTPUT_DIR = Path(__file__).parent / "output"
 
 if __name__ == "__main__":
     funding = dc.Resource(name="funding")
@@ -134,4 +138,5 @@ if __name__ == "__main__":
     )
     results = sys.solve(solver="ipopt")
     print(results)
-    results.to_csv("example_transfers.csv")
+    OUTPUT_DIR.mkdir(exist_ok=True)
+    results.to_csv(OUTPUT_DIR / "example_transfers.csv")
