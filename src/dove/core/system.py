@@ -172,7 +172,10 @@ class System:
         Checks that:
         - Component names are unique
         - Resource names are unique
-        - Time series data has been provided that covers the dispatch_window
+        - Each component is well-formed (delegated to ``Component.validate``,
+          which also validates every port and reservoir, including that their
+          time series cover the dispatch window)
+        - Each cashflow's price_profile covers the dispatch window
         """
         # Check for unique component names
         component_names = [comp.name for comp in self.components]
@@ -184,29 +187,23 @@ class System:
         if len(resource_names) != len(set(resource_names)):
             raise ValueError("Resource names must be unique!")
 
-        # Check that the necessary time series data is available. Each port and
-        # reservoir carries its own envelope series now, so walk those rather
-        # than component-level fields.
-        time_series_errors = ""
-        min_length = max(self.dispatch_window) + 1
+        horizon = max(self.dispatch_window) + 1
 
-        def _check(owner: str, label: str, data: object) -> str:
-            if data is not None and len(data) > 0 and len(data) < min_length:  # type: ignore[arg-type]
-                return (
-                    f"\n{owner}: time series data for {label} is of insufficient length "
-                    f"to cover the system's dispatch_window ({len(data)} < {min_length})."  # type: ignore[arg-type]
-                )
-            return ""
-
+        # Structural + per-port/reservoir validation, including series lengths.
         for comp in self.components:
-            for p in comp.ports:
-                for label in ("capacity_factor", "min_capacity_factor", "profile", "min_profile"):
-                    time_series_errors += _check(f"{comp.name}.{p.key}", label, getattr(p, label))
-            for r in comp.reservoirs:
-                for label in ("capacity_factor", "min_capacity_factor"):
-                    time_series_errors += _check(f"{comp.name}.{r.key}", label, getattr(r, label))
+            comp.validate(horizon)
+
+        # Cashflow price_profile lengths are not covered by Component.validate.
+        time_series_errors = ""
+        for comp in self.components:
             for cf in comp.cashflows:
-                time_series_errors += _check(comp.name, f"{cf.name} price_profile", cf.price_profile)
+                data = cf.price_profile
+                if 0 < len(data) < horizon:
+                    time_series_errors += (
+                        f"\n{comp.name}: time series data for {cf.name} price_profile is of "
+                        f"insufficient length to cover the system's dispatch_window "
+                        f"({len(data)} < {horizon})."
+                    )
 
         if len(time_series_errors) > 0:
             raise ValueError(time_series_errors)
