@@ -22,7 +22,8 @@ from typing import TYPE_CHECKING, Any, Self, cast
 
 from dove.models import BUILDER_REGISTRY
 
-from . import Component, Resource, Sink, Storage
+from . import Component, Resource
+from .components import Port, Reservoir
 
 if TYPE_CHECKING:
     from dove.models.base import BaseModelBuilder
@@ -77,14 +78,38 @@ class System:
         self._built_model: BaseModelBuilder | None = None
 
     @property
-    def non_storage_comp_names(self) -> list[str]:
-        """The names of all non-storage components in the system."""
-        return [cn for cn in self.comp_map if not isinstance(self.comp_map[cn], Storage)]
+    def flow_keys(self) -> list[tuple[str, str, str]]:
+        """Every flow in the system, keyed ``(component, port_key, direction)``."""
+        return [
+            (cn, p.key, p.direction)
+            for cn, comp in self.comp_map.items()
+            for p in comp.ports
+            if p.direction is not None
+        ]
 
     @property
-    def storage_comp_names(self) -> list[str]:
-        """The names of all storage components in the system."""
-        return [cn for cn in self.comp_map if isinstance(self.comp_map[cn], Storage)]
+    def level_keys(self) -> list[tuple[str, str]]:
+        """Every store in the system, keyed ``(component, store_key)``."""
+        return [
+            (cn, s.key) for cn, comp in self.comp_map.items() for s in comp.stores
+        ]
+
+    @property
+    def port_map(self) -> dict[tuple[str, str, str], Port]:
+        """Map each flow key to its ``Port`` object."""
+        return {
+            (cn, p.key, p.direction): p
+            for cn, comp in self.comp_map.items()
+            for p in comp.ports
+            if p.direction is not None
+        }
+
+    @property
+    def store_map(self) -> dict[tuple[str, str], Reservoir]:
+        """Map each level key to its ``Reservoir`` object (keyed by owning component)."""
+        return {
+            (cn, s.key): s for cn, comp in self.comp_map.items() for s in comp.stores
+        }
 
     def summary(self) -> None:
         """
@@ -97,8 +122,8 @@ class System:
         info = {
             "num_components": len(self.components),
             "component_names": [c.name for c in self.components],
-            "non_storage_components": self.non_storage_comp_names,
-            "storage_components": self.storage_comp_names,
+            "num_flows": len(self.flow_keys),
+            "num_levels": len(self.level_keys),
             "num_resources": len(self.resources),
             "resource_names": [r.name for r in self.resources],
             "dispatch_window_length": len(self.dispatch_window),
@@ -160,31 +185,29 @@ class System:
         if len(resource_names) != len(set(resource_names)):
             raise ValueError("Resource names must be unique!")
 
-        # Check that the necessary time series data is available
+        # Check that the necessary time series data is available. Each port and
+        # store carries its own envelope series now, so walk those rather than
+        # component-level fields.
         time_series_errors = ""
         min_length = max(self.dispatch_window) + 1
-        for comp in self.components:
-            time_series = {
-                "capacity_factor": comp.capacity_factor,
-                "min_capacity_factor": comp.min_capacity_factor,
-            }
-            if getattr(comp, "demand_profile", None) is not None:
-                comp = cast("Sink", comp)  # Must be a Sink if it has demand_profile
-                time_series.update({"demand_profile": comp.demand_profile})  # type: ignore[dict-item]
-            if getattr(comp, "min_demand_profile", None) is not None:
-                comp = cast("Sink", comp)  # Must be a Sink if it has min_demand_profile
-                time_series.update({"min_demand_profile": comp.min_demand_profile})  # type: ignore[dict-item]
-            time_series.update(
-                {f"{cf.name} price_profile": cf.price_profile for cf in comp.cashflows}
-            )
 
-            for ts_name, ts_data in time_series.items():
-                if len(ts_data) > 0 and len(ts_data) < min_length:
-                    error_msg = (
-                        f"\n{comp.name}: time series data for {ts_name} is of insufficient length "
-                        f"to cover the system's dispatch_window ({len(ts_data)} < {min_length})."
-                    )
-                    time_series_errors += error_msg
+        def _check(owner: str, label: str, data: object) -> str:
+            if data is not None and len(data) > 0 and len(data) < min_length:  # type: ignore[arg-type]
+                return (
+                    f"\n{owner}: time series data for {label} is of insufficient length "
+                    f"to cover the system's dispatch_window ({len(data)} < {min_length})."  # type: ignore[arg-type]
+                )
+            return ""
+
+        for comp in self.components:
+            for p in comp.ports:
+                for label in ("capacity_factor", "min_capacity_factor", "profile", "min_profile"):
+                    time_series_errors += _check(f"{comp.name}.{p.key}", label, getattr(p, label))
+            for s in comp.stores:
+                for label in ("capacity_factor", "min_capacity_factor"):
+                    time_series_errors += _check(f"{comp.name}.{s.key}", label, getattr(s, label))
+            for cf in comp.cashflows:
+                time_series_errors += _check(comp.name, f"{cf.name} price_profile", cf.price_profile)
 
         if len(time_series_errors) > 0:
             raise ValueError(time_series_errors)
