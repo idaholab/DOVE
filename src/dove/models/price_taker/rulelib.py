@@ -4,27 +4,17 @@
 ``dove.models.price_taker.rulelib``
 ====================================
 
-Rule functions for price-taker pyomo optimization models.
+Rule functions for price-taker pyomo optimization models (PFL port ontology).
 
-This module provides a collection of rules that can be used to define constraints
-and objectives in price-taker optimization models using the Pyomo framework. The rules
-define mathematical relationships that govern how components interact within an energy
-system, including resource transfers, capacity limitations, and storage dynamics.
+Each rule is parameterized by the flow or reservoir it constrains and reads its
+limits off the owning ``Port``/``Reservoir``, rather than off a component plus a
+``capacity_resource`` pointer. The physics is unchanged from DOVE's hand-written
+rules; only where each rule reads its parameters moved.
 
-The module includes functions for:
-- Component transfer constraints (input/output relationships)
-- Capacity constraints (min/max capacity limits)
-- Resource balance constraints (ensuring conservation)
-- Storage-specific constraints (charge/discharge rates, state of charge)
-- Objective function formulation for economic optimization
-
-These rules are designed to be used with Pyomo's rule-based constraint and objective
-declaration syntax. Each function returns a Pyomo expression that defines the
-mathematical relationship for the respective constraint or objective.
-
-All rule functions assume the existence of a PyomoConcreteModel with appropriate
-variables, parameters, and sets already defined. The model is expected to have
-a 'system' attribute containing component and resource information.
+Index conventions:
+    flow key  = (component_name, port_key, direction)   over ``m.FLOW``
+    level key = (component_name, reservoir_key)          over ``m.LEVEL``
+    ``m.flow[flow_key, t]`` and ``m.level[level_key, t]`` are the decision vars.
 """
 
 from typing import TYPE_CHECKING, Any
@@ -32,663 +22,791 @@ from typing import TYPE_CHECKING, Any
 import pyomo.environ as pyo
 
 if TYPE_CHECKING:
-    from dove.core import Storage
     from dove.core.cashflow import CashFlow
     from dove.core.components import Component
 
 
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+def _port(m: pyo.ConcreteModel, cname: str, pkey: str, direction: str) -> Any:
+    """
+    Look up the Port object behind a flow key.
+
+    Parameters
+    ----------
+    m : pyo.ConcreteModel
+        The model being built.
+    cname : str
+        Component name (flow key part 1).
+    pkey : str
+        Port key (flow key part 2).
+    direction : str
+        Flow direction, "in" or "out" (flow key part 3).
+
+    Returns
+    -------
+    Port
+        The Port that owns this flow's limit fields.
+    """
+    return m.system.port_map[(cname, pkey, direction)]
+
+
+def _reservoir(m: pyo.ConcreteModel, cname: str, rkey: str) -> Any:
+    """
+    Look up the Reservoir object behind a level key.
+
+    Parameters
+    ----------
+    m : pyo.ConcreteModel
+        The model being built.
+    cname : str
+        Component name (level key part 1).
+    rkey : str
+        Reservoir key (level key part 2).
+
+    Returns
+    -------
+    Reservoir
+        The Reservoir that owns this level's fields.
+    """
+    return m.system.reservoir_map[(cname, rkey)]
+
+
+def _ramps_apply(m: pyo.ConcreteModel, cname: str) -> bool:
+    """
+    Report whether ramp-rate rules apply to flows on this component.
+
+    PARITY: today storage is structurally excluded from ramp rules (they are
+    registered over NON_STORAGE). With a uniform ``Port.ramp_limit`` default of
+    1.0, every flow -- including a storage charge/discharge port -- would emit a
+    loose ramp row. The baseline model has no such storage rows, so ramp rules
+    are scoped to flows on components with no reservoir. This reintroduces a small
+    storage special-case the port ontology would otherwise remove; it is kept
+    deliberately to hold bit-for-bit parity and is a candidate to revisit once
+    the ramp default itself is reconsidered.
+
+    Parameters
+    ----------
+    m : pyo.ConcreteModel
+        The model being built.
+    cname : str
+        Component name.
+
+    Returns
+    -------
+    bool
+        True if the component has no reservoir (so ramp rules apply to its flows).
+    """
+    return not m.system.comp_map[cname].has_reservoir
+
+
+# ---------------------------------------------------------------------------
+# transfer
+# ---------------------------------------------------------------------------
 def transfer_block_rule(b: pyo.Block, cname: str, t: int) -> None:
     """
-    Sets up a block that handles resource transfer for components.
+    Populate a per-(component, timestep) block with the transfer-function
+    constraints tying the component's flows together.
 
-    The function populates the contents a Pyomo Block, given a specific component and time index.
-    It finds the flow information for this component at the given timestep and provides this data
-    to the component's transfer function, which returns a list of pyomo Expressions. A constraint
-    is created on the block that enforces each of these expressions as rules.
+    Builds the input/output flow dicts from the component's "in"/"out" ports.
+    One port per resource (non-storage) keeps the Resource keys unambiguous, so
+    the transfer function is used exactly as in DOVE.
 
     Parameters
     ----------
     b : pyo.Block
-        The Pyomo block to populate with transfer information and constraints.
+        The block to populate, indexed by (component, timestep).
     cname : str
-        The name of the component for which the transfer block is being defined.
+        The name of the component the block applies to.
     t : int
-        The time step for which the block applies.
+        The time step the block applies to.
 
     Returns
     -------
     None
-
-    Notes
-    -----
-    This function assumes that the component has a defined capacity_resource attribute, a
-    time-dependent max_capacity_profile, and an appropriate transfer_fn. These should already
-    have been validated.
+        The block is populated in place.
     """
-    # Get the model's current behavior (flows)
     m = b.model()
     comp = m.system.comp_map[cname]
-    input_res_quantities = {r.name: m.flow[cname, r.name, t] for r in comp.consumes}
-    output_res_quantities = {r.name: m.flow[cname, r.name, t] for r in comp.produces}
+    input_res_quantities = {
+        p.resource.name: m.flow[(cname, p.key, "in"), t]
+        for p in comp.ports_by_direction("in")
+    }
+    output_res_quantities = {
+        p.resource.name: m.flow[(cname, p.key, "out"), t]
+        for p in comp.ports_by_direction("out")
+    }
 
-    # Apply transfer function to get list of requirements (pyomo Expressions)
     tf_requirements = comp.transfer_fn(input_res_quantities, output_res_quantities)
 
     if tf_requirements:
-        # Create constraint to enforce all of the requirements of the transfer function
+
         def transfer_rule(b: pyo.Block, i: int) -> pyo.Expression:  # noqa: ARG001
             return tf_requirements[i]
 
         b.transfer_constr = pyo.Constraint(range(len(tf_requirements)), rule=transfer_rule)
 
 
-def capacity_rule(m: pyo.ConcreteModel, cname: str, t: int) -> pyo.Expression:
+# ---------------------------------------------------------------------------
+# flow envelope
+# ---------------------------------------------------------------------------
+def capacity_rule(
+    m: pyo.ConcreteModel, cname: str, pkey: str, direction: str, t: int
+) -> pyo.Expression:
     """
-    Creates a constraint rule for limiting resource flow according to the component's capacity.
-
-    The function creates a pyomo rule expression that constrains the flow of the capacity resource
-    for a given component at a specific time period. If the component's flexibility is 'fixed', the
-    flow must be equal to the operational capacity of that component at the given timestep. If the
-    flexibility is 'flex', the flow must be less than or equal to the capacity at that timestep.
+    Upper envelope on a flow: equality if ``port.fixed``, else ``<=``.
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        The Pyomo model containing the system components and variables.
+        The model being built.
     cname : str
-        The name of the component for which the capacity constraint is being defined.
+        Component name (flow key part 1).
+    pkey : str
+        Port key (flow key part 2).
+    direction : str
+        Flow direction, "in" or "out" (flow key part 3).
     t : int
-        The time step for which the constraint applies.
+        The time step the constraint applies to.
 
     Returns
     -------
     pyo.Expression
-        A Pyomo expression representing the capacity constraint for the given component
-        at the specified time period.
-
-    Notes
-    -----
-    This function assumes that the component has a defined capacity_resource attribute.
-    This value should already have been validated.
+        The flow's upper-envelope constraint at time ``t``.
     """
-    comp = m.system.comp_map[cname]
-    if comp.flexibility == "fixed":
-        return m.flow[cname, comp.capacity_resource.name, t] == comp.capacity_at_timestep(t)
-    else:
-        return m.flow[cname, comp.capacity_resource.name, t] <= comp.capacity_at_timestep(t)
+    port = _port(m, cname, pkey, direction)
+    cap = port.capacity_at_timestep(t)
+    if port.fixed:
+        return m.flow[(cname, pkey, direction), t] == cap
+    return m.flow[(cname, pkey, direction), t] <= cap
 
 
-def minimum_rule(m: pyo.ConcreteModel, cname: str, t: int) -> pyo.Expression:
+def minimum_rule(
+    m: pyo.ConcreteModel, cname: str, pkey: str, direction: str, t: int
+) -> pyo.Expression:
     """
-    Generate a constraint that enforces minimum activity for a component at a given timestep.
-
-    This function creates a pyomo rule expression that constrains the flow of a flexible
-    component to be greater than or equal to its minimum activity at the given timestep.
+    Lower envelope on a flow; skipped when the flow is fixed.
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        The pyomo model to which the constraint will be added.
+        The model being built.
     cname : str
-        The name of the component.
+        Component name (flow key part 1).
+    pkey : str
+        Port key (flow key part 2).
+    direction : str
+        Flow direction, "in" or "out" (flow key part 3).
     t : int
-        The time step for which the constraint applies.
+        The time step the constraint applies to.
 
     Returns
     -------
     pyo.Expression
-        A pyomo expression representing the minimum activity constraint.
+        The flow's lower-envelope constraint at time ``t``, or
+        ``pyo.Constraint.Skip`` when the flow is fixed.
     """
-    comp = m.system.comp_map[cname]
-    if comp.flexibility == "fixed":
+    port = _port(m, cname, pkey, direction)
+    if port.fixed:
         return pyo.Constraint.Skip
+    return m.flow[(cname, pkey, direction), t] >= port.minimum_at_timestep(t)
 
-    return m.flow[cname, comp.capacity_resource.name, t] >= comp.minimum_at_timestep(t)
 
-
-def ramp_up_rule(m: pyo.ConcreteModel, cname: str, t: int) -> pyo.Expression:
+# ---------------------------------------------------------------------------
+# ramp rate limits
+# ---------------------------------------------------------------------------
+def ramp_up_rule(
+    m: pyo.ConcreteModel, cname: str, pkey: str, direction: str, t: int
+) -> pyo.Expression:
     """
-    Limit rate of increase in component output between time periods.
+    Limit the rise in a flow between timesteps to ``ramp_limit x nameplate``.
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        Pyomo model
+        The model being built.
     cname : str
-        Component name
+        Component name (flow key part 1).
+    pkey : str
+        Port key (flow key part 2).
+    direction : str
+        Flow direction, "in" or "out" (flow key part 3).
     t : int
-        Time period
+        The time step the constraint applies to.
 
     Returns
     -------
     pyo.Expression
-        Constraint limiting upward ramping or Constraint.Skip
+        The upward ramp-rate constraint, or ``pyo.Constraint.Skip`` at the first
+        timestep or for a flow on a component whose ramps do not apply.
     """
-    system = m.system
-    comp = system.comp_map[cname]
-    if not hasattr(comp, "ramp_limit") or t == m.T.first():
+    if not _ramps_apply(m, cname) or t == m.T.first():
         return pyo.Constraint.Skip
-    res = comp.capacity_resource.name
-    max_allowed_ramp = comp.ramp_limit * comp.installed_capacity
-    return m.flow[cname, res, t] - m.flow[cname, res, m.T.prev(t)] <= max_allowed_ramp
+    port = _port(m, cname, pkey, direction)
+    key = (cname, pkey, direction)
+    max_ramp = port.ramp_limit * port.nameplate
+    return m.flow[key, t] - m.flow[key, m.T.prev(t)] <= max_ramp
 
 
-def ramp_down_rule(m: pyo.ConcreteModel, cname: str, t: int) -> pyo.Expression:
+def ramp_down_rule(
+    m: pyo.ConcreteModel, cname: str, pkey: str, direction: str, t: int
+) -> pyo.Expression:
     """
-    Limit rate of decrease in component output between time periods.
+    Limit the fall in a flow between timesteps to ``ramp_limit x nameplate``.
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        Pyomo model
+        The model being built.
     cname : str
-        Component name
+        Component name (flow key part 1).
+    pkey : str
+        Port key (flow key part 2).
+    direction : str
+        Flow direction, "in" or "out" (flow key part 3).
     t : int
-        Time period
+        The time step the constraint applies to.
 
     Returns
     -------
     pyo.Expression
-        Constraint limiting downward ramping or Constraint.Skip
+        The downward ramp-rate constraint, or ``pyo.Constraint.Skip`` at the first
+        timestep or for a flow on a component whose ramps do not apply.
     """
-    system = m.system
-    comp = system.comp_map[cname]
-    if not hasattr(comp, "ramp_limit") or t == m.T.first():
+    if not _ramps_apply(m, cname) or t == m.T.first():
         return pyo.Constraint.Skip
-    res = comp.capacity_resource.name
-    max_allowed_ramp = comp.ramp_limit * comp.installed_capacity
-    return m.flow[cname, res, m.T.prev(t)] - m.flow[cname, res, t] <= max_allowed_ramp
+    port = _port(m, cname, pkey, direction)
+    key = (cname, pkey, direction)
+    max_ramp = port.ramp_limit * port.nameplate
+    return m.flow[key, m.T.prev(t)] - m.flow[key, t] <= max_ramp
 
 
-def ramp_track_up_rule(m: pyo.ConcreteModel, cname: str, t: int) -> pyo.Expression:
+# ---------------------------------------------------------------------------
+# ramp frequency (MILP) -- registered only over RAMP_FLOW
+# ---------------------------------------------------------------------------
+def ramp_track_up_rule(
+    m: pyo.ConcreteModel, cname: str, pkey: str, direction: str, t: int
+) -> pyo.Expression:
     """
-    Track upward ramps for a component.
+    Track upward ramp magnitude into ``ramp_up``.
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        Pyomo model
+        The model being built.
     cname : str
-        Component name
+        Component name (flow key part 1).
+    pkey : str
+        Port key (flow key part 2).
+    direction : str
+        Flow direction, "in" or "out" (flow key part 3).
     t : int
-        Time period
+        The time step the constraint applies to.
 
     Returns
     -------
     pyo.Expression
-        Constraint tracking upward ramps or Constraint.Skip
+        The upward ramp-tracking constraint, or ``pyo.Constraint.Skip`` at the
+        first timestep.
     """
-    system = m.system
-    comp = system.comp_map[cname]
-    if not hasattr(comp, "ramp_freq") or comp.ramp_freq == 0 or t == m.T.first():
+    if t == m.T.first():
         return pyo.Constraint.Skip
-    res = comp.capacity_resource.name
-    return m.ramp_up[cname, t] >= m.flow[cname, res, t] - m.flow[cname, res, m.T.prev(t)]
+    key = (cname, pkey, direction)
+    return m.ramp_up[key, t] >= m.flow[key, t] - m.flow[key, m.T.prev(t)]
 
 
-def ramp_track_down_rule(m: pyo.ConcreteModel, cname: str, t: int) -> pyo.Expression:
+def ramp_track_down_rule(
+    m: pyo.ConcreteModel, cname: str, pkey: str, direction: str, t: int
+) -> pyo.Expression:
     """
-    Track downward ramps for a component.
+    Track downward ramp magnitude into ``ramp_down``.
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        Pyomo model
+        The model being built.
     cname : str
-        Component name
+        Component name (flow key part 1).
+    pkey : str
+        Port key (flow key part 2).
+    direction : str
+        Flow direction, "in" or "out" (flow key part 3).
     t : int
-        Time period
+        The time step the constraint applies to.
 
     Returns
     -------
     pyo.Expression
-        Constraint tracking downward ramps or Constraint.Skip
+        The downward ramp-tracking constraint, or ``pyo.Constraint.Skip`` at the
+        first timestep.
     """
-    system = m.system
-    comp = system.comp_map[cname]
-    if not hasattr(comp, "ramp_freq") or comp.ramp_freq == 0 or t == m.T.first():
+    if t == m.T.first():
         return pyo.Constraint.Skip
-    res = comp.capacity_resource.name
-    return m.ramp_down[cname, t] >= m.flow[cname, res, m.T.prev(t)] - m.flow[cname, res, t]
+    key = (cname, pkey, direction)
+    return m.ramp_down[key, t] >= m.flow[key, m.T.prev(t)] - m.flow[key, t]
 
 
-def ramp_bin_up_rule(m: pyo.ConcreteModel, cname: str, t: int) -> pyo.Expression:
+def ramp_bin_up_rule(
+    m: pyo.ConcreteModel, cname: str, pkey: str, direction: str, t: int
+) -> pyo.Expression:
     """
-    Limit upward ramp size based on binary variable.
+    Gate upward ramp magnitude by its binary indicator.
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        Pyomo model
+        The model being built.
     cname : str
-        Component name
+        Component name (flow key part 1).
+    pkey : str
+        Port key (flow key part 2).
+    direction : str
+        Flow direction, "in" or "out" (flow key part 3).
     t : int
-        Time period
+        The time step the constraint applies to.
 
     Returns
     -------
     pyo.Expression
-        Constraint limiting ramp size or Constraint.Skip
+        The gating constraint on the upward ramp, or ``pyo.Constraint.Skip`` at
+        the first timestep.
     """
-    system = m.system
-    comp = system.comp_map[cname]
-    if not hasattr(comp, "ramp_freq") or comp.ramp_freq == 0 or t == m.T.first():
+    if t == m.T.first():
         return pyo.Constraint.Skip
-    return m.ramp_up[cname, t] <= comp.installed_capacity * m.ramp_up_bin[cname, t]
+    port = _port(m, cname, pkey, direction)
+    key = (cname, pkey, direction)
+    return m.ramp_up[key, t] <= port.nameplate * m.ramp_up_bin[key, t]
 
 
-def ramp_bin_down_rule(m: pyo.ConcreteModel, cname: str, t: int) -> pyo.Expression:
+def ramp_bin_down_rule(
+    m: pyo.ConcreteModel, cname: str, pkey: str, direction: str, t: int
+) -> pyo.Expression:
     """
-    Limit downward ramp size based on binary variable.
+    Gate downward ramp magnitude by its binary indicator.
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        Pyomo model
+        The model being built.
     cname : str
-        Component name
+        Component name (flow key part 1).
+    pkey : str
+        Port key (flow key part 2).
+    direction : str
+        Flow direction, "in" or "out" (flow key part 3).
     t : int
-        Time period
+        The time step the constraint applies to.
 
     Returns
     -------
     pyo.Expression
-        Constraint limiting ramp size or Constraint.Skip
+        The gating constraint on the downward ramp, or ``pyo.Constraint.Skip`` at
+        the first timestep.
     """
-    system = m.system
-    comp = system.comp_map[cname]
-    if not hasattr(comp, "ramp_freq") or comp.ramp_freq == 0 or t == m.T.first():
+    if t == m.T.first():
         return pyo.Constraint.Skip
-    return m.ramp_down[cname, t] <= comp.installed_capacity * m.ramp_down_bin[cname, t]
+    port = _port(m, cname, pkey, direction)
+    key = (cname, pkey, direction)
+    return m.ramp_down[key, t] <= port.nameplate * m.ramp_down_bin[key, t]
 
 
-def ramp_freq_window_rule(m: pyo.ConcreteModel, cname: str, t: int) -> pyo.Expression:
+def ramp_freq_window_rule(
+    m: pyo.ConcreteModel, cname: str, pkey: str, direction: str, t: int
+) -> pyo.Expression:
     """
-    Limit frequency of ramping events within a time window.
+    Allow at most one ramp event within the trailing ``ramp_freq`` window.
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        Pyomo model
+        The model being built.
     cname : str
-        Component name
+        Component name (flow key part 1).
+    pkey : str
+        Port key (flow key part 2).
+    direction : str
+        Flow direction, "in" or "out" (flow key part 3).
     t : int
-        Time period
+        The time step the constraint applies to.
 
     Returns
     -------
     pyo.Expression
-        Constraint limiting ramp frequency or Constraint.Skip
+        The ramp-frequency constraint over the trailing window, or
+        ``pyo.Constraint.Skip`` at the first timestep.
     """
-    system = m.system
-    comp = system.comp_map[cname]
-    if not hasattr(comp, "ramp_freq") or comp.ramp_freq == 0 or t == m.T.first():
+    if t == m.T.first():
         return pyo.Constraint.Skip
-
-    # Create window of time periods to check for ramping events
+    port = _port(m, cname, pkey, direction)
+    key = (cname, pkey, direction)
     t_ord = m.T.ord(t)
-    window_start_ord = max(1, t_ord - comp.ramp_freq + 1)
+    window_start_ord = max(1, t_ord - port.ramp_freq + 1)
     freq_window = [t2 for t2 in m.T if window_start_ord <= m.T.ord(t2) <= t_ord]
+    return sum(m.ramp_up_bin[key, tw] + m.ramp_down_bin[key, tw] for tw in freq_window) <= 1
 
-    return sum(m.ramp_up_bin[cname, tw] + m.ramp_down_bin[cname, tw] for tw in freq_window) <= 1
 
-
-def steady_state_upper_rule(m: pyo.ConcreteModel, cname: str, t: int) -> pyo.Expression:
+def steady_state_upper_rule(
+    m: pyo.ConcreteModel, cname: str, pkey: str, direction: str, t: int
+) -> pyo.Expression:
     """
-    Define upper bound for steady state operation (no flow increase if in steady state).
+    Forbid an upward ramp while the flow is in steady state.
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        Pyomo model
+        The model being built.
     cname : str
-        Component name
+        Component name (flow key part 1).
+    pkey : str
+        Port key (flow key part 2).
+    direction : str
+        Flow direction, "in" or "out" (flow key part 3).
     t : int
-        Time period
+        The time step the constraint applies to.
 
     Returns
     -------
     pyo.Expression
-        Upper bound constraint for steady state or Constraint.Skip
+        The steady-state upper-bound constraint, or ``pyo.Constraint.Skip`` at the
+        first timestep.
     """
-    system = m.system
-    comp = system.comp_map[cname]
-    if not hasattr(comp, "ramp_freq") or comp.ramp_freq == 0 or t == m.T.first():
+    if t == m.T.first():
         return pyo.Constraint.Skip
+    port = _port(m, cname, pkey, direction)
+    key = (cname, pkey, direction)
+    big_m = 2 * port.nameplate
+    return m.ramp_up[key, t] <= big_m * (1 - m.steady_bin[key, t])
 
-    # If steady_bin is 1, then flow difference must be <= 0
-    M = 2 * comp.installed_capacity
-    return m.ramp_up[cname, t] <= M * (1 - m.steady_bin[cname, t])
 
-
-def steady_state_lower_rule(m: pyo.ConcreteModel, cname: str, t: int) -> pyo.Expression:
+def steady_state_lower_rule(
+    m: pyo.ConcreteModel, cname: str, pkey: str, direction: str, t: int
+) -> pyo.Expression:
     """
-    Define lower bound for steady state operation (no flow decrease if in steady state).
+    Forbid a downward ramp while the flow is in steady state.
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        Pyomo model
+        The model being built.
     cname : str
-        Component name
+        Component name (flow key part 1).
+    pkey : str
+        Port key (flow key part 2).
+    direction : str
+        Flow direction, "in" or "out" (flow key part 3).
     t : int
-        Time period
+        The time step the constraint applies to.
 
     Returns
     -------
     pyo.Expression
-        Lower bound constraint for steady state or Constraint.Skip
+        The steady-state lower-bound constraint, or ``pyo.Constraint.Skip`` at the
+        first timestep.
     """
-    system = m.system
-    comp = system.comp_map[cname]
-    if not hasattr(comp, "ramp_freq") or comp.ramp_freq == 0 or t == m.T.first():
+    if t == m.T.first():
         return pyo.Constraint.Skip
+    port = _port(m, cname, pkey, direction)
+    key = (cname, pkey, direction)
+    big_m = 2 * port.nameplate
+    return m.ramp_down[key, t] >= -big_m * (1 - m.steady_bin[key, t])
 
-    # If steady_bin is 1, then flow difference must be >= 0
-    M = 2 * comp.installed_capacity
-    return m.ramp_down[cname, t] >= -M * (1 - m.steady_bin[cname, t])
 
-
-def state_selection_rule(m: pyo.ConcreteModel, cname: str, t: int) -> pyo.Expression:
+def state_selection_rule(
+    m: pyo.ConcreteModel, cname: str, pkey: str, direction: str, t: int
+) -> pyo.Expression:
     """
-    Ensure exactly one operational state is active at each time step.
+    Require exactly one of {up, down, steady} per timestep.
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        Pyomo model
+        The model being built.
     cname : str
-        Component name
+        Component name (flow key part 1).
+    pkey : str
+        Port key (flow key part 2).
+    direction : str
+        Flow direction, "in" or "out" (flow key part 3).
     t : int
-        Time period
+        The time step the constraint applies to.
 
     Returns
     -------
     pyo.Expression
-        Component must be in exactly one state (up, down, or steady)
+        The exactly-one-state selection constraint.
     """
-    # If no components spcecify a non-default ramp_freq, then skip
-    system = m.system
-    comp = system.comp_map[cname]
-    if not hasattr(comp, "ramp_freq") or comp.ramp_freq == 0:
-        return pyo.Constraint.Skip
-
-    return m.ramp_up_bin[cname, t] + m.ramp_down_bin[cname, t] + m.steady_bin[cname, t] == 1
+    key = (cname, pkey, direction)
+    return m.ramp_up_bin[key, t] + m.ramp_down_bin[key, t] + m.steady_bin[key, t] == 1
 
 
-# Resource Balance Constraints
+# ---------------------------------------------------------------------------
+# resource balance
+# ---------------------------------------------------------------------------
 def balance_rule(m: pyo.ConcreteModel, rname: str, t: int) -> pyo.Expression:
     """
-    Calculate the balance rule for a specific resource at a given time step.
+    Enforce the per-resource bus balance: sum(out flows) == sum(in flows).
 
-    This function creates a constraint ensuring the balance of the resource flow:
-    production + storage discharge = consumption + storage charge.
+    Storage's charge ("in") and discharge ("out") ports participate as ordinary
+    flows, so there is no special storage_change term.
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        The pyomo model containing the optimization variables and parameters.
+        The model being built.
     rname : str
-        The name of the resource for which to calculate the balance.
+        The resource whose bus balance is enforced.
     t : int
-        The time step at which to calculate the balance.
+        The time step the constraint applies to.
 
     Returns
     -------
     pyo.Expression
-        A Pyomo expression representing the balance constraint for the resource.
-        The constraint ensures that production + storage discharge equals consumption + storage charge.
+        The balance constraint for resource ``rname`` at time ``t``.
     """
     production = sum(
-        m.flow[cname, rname, t]
-        for cname in m.NON_STORAGE
-        if rname in m.system.comp_map[cname].produces_by_name
+        m.flow[(cname, pkey, direction), t]
+        for (cname, pkey, direction) in m.FLOW
+        if direction == "out" and _port(m, cname, pkey, direction).resource.name == rname
     )
-
     consumption = sum(
-        m.flow[cname, rname, t]
-        for cname in m.NON_STORAGE
-        if rname in m.system.comp_map[cname].consumes_by_name
+        m.flow[(cname, pkey, direction), t]
+        for (cname, pkey, direction) in m.FLOW
+        if direction == "in" and _port(m, cname, pkey, direction).resource.name == rname
     )
-
-    storage_change = sum(
-        m.discharge[s, t] - m.charge[s, t]
-        for s in m.STORAGE
-        if m.system.comp_map[s].resource.name == rname
-    )
-    return production - consumption + storage_change == 0
+    return production - consumption == 0
 
 
-def storage_balance_rule(m: pyo.ConcreteModel, sname: str, t: int) -> pyo.Expression:
+# ---------------------------------------------------------------------------
+# reservoir (level) dynamics
+# ---------------------------------------------------------------------------
+def level_balance_rule(m: pyo.ConcreteModel, cname: str, rkey: str, t: int) -> pyo.Expression:
     """
-    Create an expression to ensure state of charge balance for a storage component at time t.
+    Enforce the level recurrence: level[t] == prev + in*sqrt(rte) - out/sqrt(rte).
+
+    ``in``/``out`` are the reservoir's charge/discharge port flows. At t=0 the
+    previous level is the absolute ``initial_level`` var.
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        The Pyomo model instance containing system components and variables.
-    sname : str
-        The name of the storage component.
+        The model being built.
+    cname : str
+        Component name (level key part 1).
+    rkey : str
+        Reservoir key (level key part 2).
     t : int
-        The time index at which to calculate the storage balance.
+        The time step the constraint applies to.
 
     Returns
     -------
     pyo.Expression
-        A Pyomo expression representing the constraint that the state of charge at time t
-        equals the previous state of charge plus charging (accounting for charging efficiency)
-        minus discharging (accounting for discharging efficiency).
-
-    Notes
-    -----
-    For the first time step, the previous state of charge is determined by the
-    initial stored energy variable for the storage component.
-    The round-trip efficiency (rte) is applied as a square root to both charging and
-    discharging, with charging multiplied by rte^0.5 and discharging divided by rte^0.5.
+        The level-balance constraint at time ``t``.
     """
-    comp = m.system.comp_map[sname]
+    reservoir = _reservoir(m, cname, rkey)
+    lkey = (cname, rkey)
     if t == m.T.first():
-        soc_prev = m.initial_stored[sname] * comp.installed_capacity
+        prev = m.initial_level[lkey]
     else:
-        soc_prev = m.soc[sname, m.T.prev(t)]
-    return m.soc[sname, t] == soc_prev + (
-        m.charge[sname, t] * comp.rte**0.5 - m.discharge[sname, t] / comp.rte**0.5
-    )
+        prev = m.level[lkey, m.T.prev(t)]
+    inflow = m.flow[(cname, rkey, "in"), t]
+    outflow = m.flow[(cname, rkey, "out"), t]
+    root_rte = reservoir.rte**0.5
+    return m.level[lkey, t] == prev + (inflow * root_rte - outflow / root_rte)
 
 
-def charge_limit_rule(m: pyo.ConcreteModel, sname: str, t: int) -> pyo.Expression:
+def level_limit_rule(m: pyo.ConcreteModel, cname: str, rkey: str, t: int) -> pyo.Expression:
     """
-    Create a rule for the maximum charging rate limit of a storage component.
-
-    This function returns a pyomo expression that constrains the charging rate
-    of a storage component to its maximum charging rate, which is defined as
-    a fraction of its maximum capacity at the given timestep.
+    Bound the stored level from above by the reservoir's level capacity.
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        The Pyomo model being constructed
-    sname : str
-        The name of the storage component
+        The model being built.
+    cname : str
+        Component name (level key part 1).
+    rkey : str
+        Reservoir key (level key part 2).
     t : int
-        The time step/period
+        The time step the constraint applies to.
 
     Returns
     -------
     pyo.Expression
-        An expression stating that the charging rate at time t must be less than
-        or equal to the maximum charging rate (as a proportion of maximum capacity)
+        The level upper-bound constraint at time ``t``.
     """
-    comp: Storage = m.system.comp_map[sname]
-    return m.charge[sname, t] <= comp.max_charge_rate * comp.installed_capacity
+    reservoir = _reservoir(m, cname, rkey)
+    return m.level[(cname, rkey), t] <= reservoir.capacity_at_timestep(t)
 
 
-def discharge_limit_rule(m: pyo.ConcreteModel, sname: str, t: int) -> pyo.Expression:
+def level_minimum_rule(m: pyo.ConcreteModel, cname: str, rkey: str, t: int) -> pyo.Expression:
     """
-    Create an expression for the maximum discharge rate of a storage component.
+    Enforce a reserve floor on stored level; skipped when none is set.
+
+    This is a new capability with no DOVE equivalent (DOVE registered
+    ``min_capacity_factor`` over non-storage only).
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        The pyomo model containing the system and its components
-    sname : str
-        The name of the storage component
+        The model being built.
+    cname : str
+        Component name (level key part 1).
+    rkey : str
+        Reservoir key (level key part 2).
     t : int
-        The time index for which to create the discharge limit constraint
+        The time step the constraint applies to.
 
     Returns
     -------
     pyo.Expression
-        An expression representing the constraint that discharge at time t cannot exceed the maximum
-        discharge rate times the maximum capacity of the storage component at the given timestep
+        The level reserve-floor constraint at time ``t``, or
+        ``pyo.Constraint.Skip`` when no floor is set.
     """
-    comp: Storage = m.system.comp_map[sname]
-    return m.discharge[sname, t] <= comp.max_discharge_rate * comp.installed_capacity
-
-
-def soc_limit_rule(m: pyo.ConcreteModel, sname: str, t: int) -> pyo.Expression:
-    """
-    Create an expression that constrains the state of charge (SOC) of a storage
-    component to not exceed its maximum capacity at the given timestep.
-
-    Parameters
-    ----------
-    m : pyo.ConcreteModel
-        The Pyomo model instance containing system components and variables
-    sname : str
-        The name of the storage component in the system
-    t : int
-        The time step index
-
-    Returns
-    -------
-    pyo.Expression
-        A Pyomo expression that limits SOC to the storage component's maximum capacity at the given timestep
-    """
-    comp: Storage = m.system.comp_map[sname]
-    return m.soc[sname, t] <= comp.capacity_at_timestep(t)
-
-
-def initial_storage_rule(m: pyo.ConcreteModel, sname: str) -> pyo.Expression:
-    """
-    Require initial storage values to respect user input.
-
-    This constraint ensures that the initial storage values equal the user-given
-    values for initial storage, if applicable.
-
-    Parameters
-    ----------
-    m : pyo.ConcreteModel
-        The Pyomo model instance containing system components and variables.
-    sname : str
-        The name of the storage component.
-
-    Returns
-    -------
-    pyo.Expression
-        A Pyomo expression enforcing initial storage values.
-    """
-    comp: Storage = m.system.comp_map[sname]
-    if comp.initial_stored is None:
+    reservoir = _reservoir(m, cname, rkey)
+    floor = reservoir.minimum_at_timestep(t)
+    if floor == 0.0:
         return pyo.Constraint.Skip
+    return m.level[(cname, rkey), t] >= floor
 
-    return m.initial_stored[sname] == comp.initial_stored
 
-
-def periodic_storage_rule(m: pyo.ConcreteModel, sname: str) -> pyo.Expression:
+def initial_storage_rule(m: pyo.ConcreteModel, cname: str, rkey: str) -> pyo.Expression:
     """
-    Enforce periodic storage level for a storage component.
-
-    This constraint ensures that the state of charge (SOC) at the final time step
-    equals the initial state of charge.
+    Pin the initial level to the user value, if one was given (absolute).
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        The Pyomo model instance containing system components and variables.
-    sname : str
-        The name of the storage component.
+        The model being built.
+    cname : str
+        Component name (level key part 1).
+    rkey : str
+        Reservoir key (level key part 2).
 
     Returns
     -------
     pyo.Expression
-        A Pyomo constraint enforcing periodic storage level.
+        The initial-level constraint, or ``pyo.Constraint.Skip`` when the
+        reservoir has no user-set initial level.
     """
-    comp = m.system.comp_map[sname]
-    if not comp.periodic_level:
+    reservoir = _reservoir(m, cname, rkey)
+    if reservoir.initial is None:
         return pyo.Constraint.Skip
-
-    # Enforce SOC at the final time step equals the initial SOC
-    return m.soc[sname, m.T.last()] == m.initial_stored[sname] * comp.installed_capacity
+    return m.initial_level[(cname, rkey)] == reservoir.initial
 
 
-def get_cashflow_dispatch_value(m: pyo.ConcreteModel, comp: "Component", cf: "CashFlow", t: int) -> Any:
+def periodic_storage_rule(m: pyo.ConcreteModel, cname: str, rkey: str) -> pyo.Expression:
     """
-    Resolve the model variable value that drives a cashflow's dispatch quantity.
-
-    Non-storage components only have a "flow" variable, so this defaults to reading
-    the component's capacity resource flow. Storage components have no "flow" variable
-    at all; they use separate "charge", "discharge", and "soc" variables instead, so a
-    cashflow on a Storage component must set `driver_var` to one of those.
+    Require the final level to return to the initial level.
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        The Pyomo model containing system components, dispatch variables, and time periods
+        The model being built.
+    cname : str
+        Component name (level key part 1).
+    rkey : str
+        Reservoir key (level key part 2).
+
+    Returns
+    -------
+    pyo.Expression
+        The periodicity constraint, or ``pyo.Constraint.Skip`` when the reservoir
+        is not periodic.
+    """
+    reservoir = _reservoir(m, cname, rkey)
+    if not reservoir.periodic:
+        return pyo.Constraint.Skip
+    lkey = (cname, rkey)
+    return m.level[lkey, m.T.last()] == m.initial_level[lkey]
+
+
+# ---------------------------------------------------------------------------
+# cashflows / objective
+# ---------------------------------------------------------------------------
+def _resolve_driver(m: pyo.ConcreteModel, comp: "Component", cf: "CashFlow", t: int) -> Any:
+    """
+    Resolve a cashflow's driver to the Pyomo var it prices.
+
+    ``cf.driver = (side, resource)`` with side in {"in", "out", "level"}. When
+    None: a component with exactly one flow uses it; a component with several
+    flows raises, naming them (a silent guess is the old driver_var bug class).
+
+    Parameters
+    ----------
+    m : pyo.ConcreteModel
+        The model being built.
     comp : Component
-        The component that owns the cashflow
+        The component that owns the cashflow.
     cf : CashFlow
-        The cashflow whose driver variable should be resolved
+        The cashflow whose driver variable is being resolved.
     t : int
-        The time period to resolve the driver variable at
+        The time step to resolve the driver at.
 
     Returns
     -------
     Any
-        The Pyomo variable (or expression) representing the cashflow's dispatch quantity
-        at time t
+        The Pyomo flow or level variable the cashflow prices at time ``t``.
+
+    Raises
+    ------
+    ValueError
+        If the driver is None and the component has more than one flow.
     """
-    if cf.driver_var == "flow":
-        assert comp.capacity_resource is not None, (
-            f"{comp.name}: capacity_resource must be set for a 'flow'-driven cashflow."
+    if cf.driver is None:
+        flow_keys = [(comp.name, p.key, p.direction) for p in comp.ports]
+        if len(flow_keys) == 1:
+            return m.flow[flow_keys[0], t]
+        raise ValueError(
+            f"{cf.name}: cashflow on component '{comp.name}' has {len(flow_keys)} "
+            f"flows; set driver=(side, resource). Available flows: "
+            f"{[(p.key, p.direction) for p in comp.ports]}."
         )
-        rname = comp.capacity_resource.name
-        return m.flow[comp.name, rname, t]
-    if cf.driver_var == "charge":
-        return m.charge[comp.name, t]
-    if cf.driver_var == "discharge":
-        return m.discharge[comp.name, t]
-    if cf.driver_var == "soc":
-        return m.soc[comp.name, t]
-    raise ValueError(f"{cf.name}: unrecognized driver_var '{cf.driver_var}'.")
+
+    side, resource = cf.driver
+    if side == "level":
+        return m.level[(comp.name, resource.name), t]
+    return m.flow[(comp.name, resource.name, side), t]
 
 
-def objective_rule(m: pyo.ConcreteModel) -> pyo.Expression:
+def get_cashflow_dispatch_value(
+    m: pyo.ConcreteModel, comp: "Component", cf: "CashFlow", t: int
+) -> Any:
     """
-    Calculate the objective function expression for a price-taker optimization model.
-
-    This function computes the total economic value from all system components by
-    evaluating the cashflows associated with the dispatch decisions. Each cashflow
-    is scaled according to its price profile and scaling parameters.
+    Resolve a cashflow's dispatch quantity at a timestep (public entry point).
 
     Parameters
     ----------
     m : pyo.ConcreteModel
-        The Pyomo model containing system components, dispatch variables, and time periods
+        The model being built.
+    comp : Component
+        The component that owns the cashflow.
+    cf : CashFlow
+        The cashflow whose dispatch quantity is being resolved.
+    t : int
+        The time step to resolve at.
+
+    Returns
+    -------
+    Any
+        The Pyomo flow or level variable the cashflow prices at time ``t``.
+    """
+    return _resolve_driver(m, comp, cf, t)
+
+
+def objective_rule(m: pyo.ConcreteModel) -> pyo.Expression:
+    """
+    Build the total economic value: each cashflow priced by its own driver flow.
+
+    Parameters
+    ----------
+    m : pyo.ConcreteModel
+        The model being built.
 
     Returns
     -------
     pyo.Expression
-        The objective function expression representing total economic value
-
-    Notes
-    -----
-    The function iterates through all components in the system, accessing their
-    cashflows and calculating the contribution to the objective based on:
-    - The dispatch level of the component at each time period (per the cashflow's
-      `driver_var`: flow, charge, discharge, or soc)
-    - The price profile associated with each cashflow
-    - Scaling parameters (dprime and scalex) that allow for non-linear relationships
+        The objective expression summing every cashflow over all timesteps.
     """
     total = 0
     for comp in m.system.components:
