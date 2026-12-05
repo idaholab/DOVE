@@ -1,43 +1,44 @@
 # Copyright 2024, Battelle Energy Alliance, LLC
 # ALL RIGHTS RESERVED
 """
-Solver-free parity gate for the port-ontology redesign (branch
-``port_ontology``, issue #58).
+Solver-free regression test guarding the storage formulation bit-for-bit.
 
 WHAT THIS IS
 ------------
-A bit-for-bit gate on the *generated optimization model*, not on solved numbers.
-Both the frozen reference and the model-under-test are built through
-``dove.core``; the reference was captured from main-equivalent code and committed
-as ``storage_parity_reference.json``. As the backend is rewritten (``rulelib.py``
-/ ``builder.py`` re-pointed onto ports and reservoirs), this test rebuilds the
-*same* storage model through the real, evolving code path and asserts its
-constraint matrix still reduces to the committed reference.
+A check on the *generated optimization model*, not on solved numbers. It builds
+a fixed Source -> Storage -> Sink case through ``dove.core`` and asserts the
+resulting constraint matrix, objective, and variable bounds reduce exactly to a
+committed reference (``storage_parity_reference.json``). The reference encodes the
+storage formulation that is intended to hold -- level balance, level limits,
+periodicity, the round-trip-efficiency terms -- so any change to ``rulelib.py`` /
+``builder.py`` that perturbs the storage model's math will fail this test.
 
-WHY IT WORKS ACROSS THE REWRITE
--------------------------------
-Every decision variable is renamed into a shared vocabulary (``to_shared``) that
-recognizes BOTH today's names (``soc``/``charge``/``discharge``/``initial_stored``)
-and the new port-ontology names (``level``/``flow[...,in|out]``/``initial_level``), so a
-row's canonical form is identical before and after the rewrite *if the math is
-the same*. Two benign, documented differences between the formulations are
-normalized away:
+WHY THE SHARED VOCABULARY
+-------------------------
+Each decision variable is renamed into a shared vocabulary (``to_shared``) before
+comparison, so the check is on the *math* rather than on variable spellings. The
+vocabulary recognizes both the current port-ontology names
+(``level``/``flow[...,in|out]``/``initial_level``) and the older
+``soc``/``charge``/``discharge``/``initial_stored`` names; the reference was
+captured so that the two forms canonicalize identically when the math matches.
+Two benign formulation differences are normalized away:
 
-  A. Fractional vs. absolute initial level. Today ``initial_stored`` is a
-     fraction in [0,1] scaled by capacity inside the constraints; the new
-     ``initial_level`` is absolute. Handled by scaling any ``initial_stored``
-     coefficient (and its bounds) by 1/capacity during canonicalization, so both
-     forms land on the same absolute ``INIT`` token.
-  B. Redundant standalone ``var >= 0`` rows that current code emits and the new
-     code does not (implied by the NonNegativeReals domain). Dropped from both sides; a
-     no-op on whichever side lacks them.
+  A. Fractional vs. absolute initial level. A fractional ``initial_stored`` (in
+     [0,1], scaled by capacity inside the constraints) and an absolute
+     ``initial_level`` describe the same feasible set. Any ``initial_stored``
+     coefficient (and its bounds) is scaled by 1/capacity during canonicalization
+     so both land on the same absolute ``INIT`` token.
+  B. Redundant standalone ``var >= 0`` rows (implied by the NonNegativeReals
+     domain) are dropped from both sides, so their presence or absence does not
+     register as a difference.
 
-Anything else that differs is a real divergence and fails the gate.
+Anything else that differs is a real divergence and fails the test.
 
 RE-FREEZING
 -----------
 Only re-freeze when you intend to change the reference matrix (and can justify
-why parity moved). Run this file directly:  ``python test_storage_parity.py``.
+why the storage formulation moved). Run this file directly:
+``python test_storage_parity.py``.
 """
 
 from __future__ import annotations
@@ -52,9 +53,9 @@ from pyomo.repn import generate_standard_repn
 
 import dove.core as dc
 
-# --- the storage_limits parity case ----------------------------------------
-# Source (fixed) -> Storage -> Sink, over a 5-step horizon. This is the case the
-# external parity study proved equal to main at rte=1.0 and rte=0.81.
+# --- the storage parity case ------------------------------------------------
+# Source (fixed) -> Storage -> Sink, over a 5-step horizon, checked at round-trip
+# efficiency 1.0 and 0.81 (the 0.81 run exercises the rte terms in the balance).
 HORIZON = 5
 LEVEL_CAP = 4.0
 MAX_CHARGE_RATE = 0.25  # fraction of capacity -> absolute rate 1.0
@@ -69,10 +70,10 @@ def build_storage_model(rte: float) -> pyo.ConcreteModel:
     """
     Build the parity case through ``dove.core`` and return the Pyomo model.
 
-    This is the one place that uses the public component API, so it is also the
-    one place that migrates when the API moves from subclasses to port/reservoir
-    factories. The frozen reference does not change when this does -- only the
-    construction call does.
+    This is the only place the test touches the public component API. If that API
+    changes, update the construction call here; the frozen reference only needs
+    re-freezing when the storage *formulation* changes, not when the surface API
+    does.
     """
     resrc = dc.Resource("resource")
     src = dc.source(
@@ -96,12 +97,12 @@ def build_storage_model(rte: float) -> pyo.ConcreteModel:
 
 
 # --- shared vocabulary ------------------------------------------------------
-# Map both current and future variable names onto a common token so a row's
-# canonical form is stable across the rewrite. Each entry: (regex, replacement).
+# Map variable names onto a common token so a row's canonical form depends on the
+# math, not the spelling. Each entry: (regex, replacement).
 import re  # noqa: E402
 
 _RENAMES = [
-    # New port-ontology names -- handle discharge/out before charge/in.
+    # Port-ontology names -- handle discharge/out before charge/in.
     (re.compile(r"^flow\[storage,resource,out,(\d+)\]$"), r"DIS[\1]"),
     (re.compile(r"^flow\[storage,resource,in,(\d+)\]$"), r"CHG[\1]"),
     (re.compile(r"^flow\[source,resource,out,(\d+)\]$"), r"SRC_OUT[\1]"),
