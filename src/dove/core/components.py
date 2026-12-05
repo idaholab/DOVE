@@ -202,7 +202,19 @@ def converter(
     One "in" port per consumed resource and one "out" port per produced one, tied
     by ``transfer_fn``. Only the PRINCIPAL flow carries limits; the transfer
     function propagates them to the others.
+
+    A resource consumed and produced by the same converter is not supported (it
+    would mean one resource is both an "in" and an "out" flow on one component);
+    this is rejected here rather than left to surface as a port-key collision.
     """
+    both = set(consumes) & set(produces)
+    if both:
+        names = sorted(r.name for r in both)
+        raise ValueError(
+            f"{name}: resource(s) {names} found in both consumes and produces, which is "
+            f"not supported. Please ensure consumed and produced resources are distinct."
+        )
+
     principal_res = principal.resource
     ports: list[Port] = []
     for r in consumes:

@@ -71,14 +71,18 @@ def _check_covers_horizon(
     where: str, label: str, series: NDArray[np.float64] | None, horizon: int
 ) -> None:
     """
-    Checks that: A time series must give a value for every timestep (or be a single value reused).
+    Checks that: a provided time series gives a value for every timestep.
 
-    Raises unless ``series`` is a scalar/length-1 or at least ``horizon`` long.
+    A series (even length 1) is indexed directly by timestep, with no broadcast, so
+    any provided series must be at least ``horizon`` long. A single value that should
+    apply at every timestep is passed as a scalar (e.g. ``capacity=5.0``), not a
+    length-1 series. Raises unless ``series`` is None or at least ``horizon`` long.
     """
-    if series is not None and 1 < len(series) < horizon:
+    if series is not None and len(series) < horizon:
         raise ValueError(
             f"{where}: {label} has length {len(series)}, too short for the dispatch "
-            f"window (needs a scalar or >= {horizon})."
+            f"window (needs a value per timestep, i.e. length >= {horizon}; a single "
+            f"value that applies at every timestep should be passed as a scalar)."
         )
 
 
