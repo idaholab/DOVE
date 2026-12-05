@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Self, cast
 from dove.models import BUILDER_REGISTRY
 
 from . import Component, Resource
-from .components import Port, Reservoir
+from .subcomponents import Port, Reservoir
 
 if TYPE_CHECKING:
     from dove.models.base import BaseModelBuilder

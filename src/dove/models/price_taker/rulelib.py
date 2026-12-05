@@ -4,7 +4,7 @@
 ``dove.models.price_taker.rulelib``
 ====================================
 
-Rule functions for price-taker pyomo optimization models (PFL port ontology).
+Rule functions for price-taker pyomo optimization models (port ontology).
 
 Each rule is parameterized by the flow or reservoir it constrains and reads its
 limits off the owning ``Port``/``Reservoir``, rather than off a component plus a

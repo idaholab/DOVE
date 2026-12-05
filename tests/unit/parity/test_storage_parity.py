@@ -1,7 +1,7 @@
 # Copyright 2024, Battelle Energy Alliance, LLC
 # ALL RIGHTS RESERVED
 """
-Solver-free parity gate for the PFL port-ontology redesign (branch
+Solver-free parity gate for the port-ontology redesign (branch
 ``port_ontology``, issue #58).
 
 WHAT THIS IS
@@ -18,18 +18,18 @@ WHY IT WORKS ACROSS THE REWRITE
 -------------------------------
 Every decision variable is renamed into a shared vocabulary (``to_shared``) that
 recognizes BOTH today's names (``soc``/``charge``/``discharge``/``initial_stored``)
-and the future PFL names (``level``/``flow[...,in|out]``/``initial_level``), so a
+and the new port-ontology names (``level``/``flow[...,in|out]``/``initial_level``), so a
 row's canonical form is identical before and after the rewrite *if the math is
 the same*. Two benign, documented differences between the formulations are
 normalized away:
 
   A. Fractional vs. absolute initial level. Today ``initial_stored`` is a
-     fraction in [0,1] scaled by capacity inside the constraints; PFL's
+     fraction in [0,1] scaled by capacity inside the constraints; the new
      ``initial_level`` is absolute. Handled by scaling any ``initial_stored``
      coefficient (and its bounds) by 1/capacity during canonicalization, so both
      forms land on the same absolute ``INIT`` token.
-  B. Redundant standalone ``var >= 0`` rows that current code emits and PFL does
-     not (implied by the NonNegativeReals domain). Dropped from both sides; a
+  B. Redundant standalone ``var >= 0`` rows that current code emits and the new
+     code does not (implied by the NonNegativeReals domain). Dropped from both sides; a
      no-op on whichever side lacks them.
 
 Anything else that differs is a real divergence and fails the gate.
@@ -101,7 +101,7 @@ def build_storage_model(rte: float) -> pyo.ConcreteModel:
 import re  # noqa: E402
 
 _RENAMES = [
-    # PFL (future) names -- handle discharge/out before charge/in.
+    # New port-ontology names -- handle discharge/out before charge/in.
     (re.compile(r"^flow\[storage,resource,out,(\d+)\]$"), r"DIS[\1]"),
     (re.compile(r"^flow\[storage,resource,in,(\d+)\]$"), r"CHG[\1]"),
     (re.compile(r"^flow\[source,resource,out,(\d+)\]$"), r"SRC_OUT[\1]"),
