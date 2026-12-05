@@ -43,3 +43,8 @@ class Resource:
 
     name: str
     unit: str | None = None
+
+
+__all__ = [
+    "Resource",
+]

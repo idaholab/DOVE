@@ -7,7 +7,7 @@ import numpy as np
 import dove.core as dc
 
 if __name__ == "__main__":
-    elec = dc.Resource("electricity")
+    elec = dc.Resource(name="electricity")
 
     # This is a capacity factor time series, which is accepted directly
     wind_cap_fac_ts = np.array(
@@ -67,47 +67,73 @@ if __name__ == "__main__":
     solar_installed_capacity = np.max(solar_generation_ts)
     solar_cap_fac_ts = solar_generation_ts / solar_installed_capacity  # Elementwise division
 
-    wind = dc.Source(
+    wind = dc.source(
         name="wind",
-        produces=elec,
-        installed_capacity=10,
-        capacity_factor=wind_cap_fac_ts,
+        resource=elec,
+        flow=dc.Port(
+            capacity=10,
+            capacity_factor=wind_cap_fac_ts,
+        ),
     )
 
-    solar = dc.Source(
+    solar = dc.source(
         name="solar",
-        produces=elec,
-        installed_capacity=solar_installed_capacity,
-        capacity_factor=solar_cap_fac_ts,
+        resource=elec,
+        flow=dc.Port(
+            capacity=solar_installed_capacity,
+            capacity_factor=solar_cap_fac_ts,
+        ),
     )
 
-    npp = dc.Source(
+    npp = dc.source(
         name="npp",
-        produces=elec,
-        installed_capacity=20,
-        cashflows=[dc.Cost("var_OM", alpha=3.5e3)],
+        resource=elec,
+        flow=dc.Port(capacity=20),
+        cashflows=[
+            dc.Cost(
+                name="var_OM",
+                alpha=3.5e3,
+            )
+        ],
     )
 
-    grid = dc.Sink(
+    grid = dc.sink(
         name="grid",
-        consumes=elec,
-        demand_profile=[40] * len(wind_cap_fac_ts),
-        flexibility="fixed",
-        cashflows=[dc.Revenue("e_sales", alpha=50e3)],
+        resource=elec,
+        flow=dc.Port(
+            profile=[40] * len(wind_cap_fac_ts),
+            fixed=True,
+        ),
+        cashflows=[
+            dc.Revenue(
+                name="e_sales",
+                alpha=50e3,
+            )
+        ],
     )
 
-    importelec = dc.Source(
+    importelec = dc.source(
         name="import",
-        produces=elec,
-        installed_capacity=100,
-        cashflows=[dc.Cost("import", alpha=1e6)],
+        resource=elec,
+        flow=dc.Port(capacity=100),
+        cashflows=[
+            dc.Cost(
+                name="import",
+                alpha=1e6,
+            )
+        ],
     )
 
-    exportelec = dc.Sink(
+    exportelec = dc.sink(
         name="export",
-        consumes=elec,
-        demand_profile=[100] * len(wind_cap_fac_ts),
-        cashflows=[dc.Cost("export", alpha=1e6)],
+        resource=elec,
+        flow=dc.Port(profile=[100] * len(wind_cap_fac_ts)),
+        cashflows=[
+            dc.Cost(
+                name="export",
+                alpha=1e6,
+            )
+        ],
     )
 
     sys = dc.System(

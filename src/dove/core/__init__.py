@@ -16,22 +16,26 @@ and for performing optimization and simulation tasks.
 from .cashflow import CashFlow, Cost, Revenue
 from .components import (
     Component,
-    Converter,
-    Sink,
-    Source,
-    Storage,
+    converter,
+    sink,
+    source,
+    storage,
 )
 from .resource import Resource
+from .subcomponents import Port, Reservoir, Subcomponent
 from .system import System
 from .transfers import PolynomialTransfer, RatioTransfer, TransferFunc
 
 __all__ = [
     "System",
     "Component",
-    "Converter",
-    "Sink",
-    "Source",
-    "Storage",
+    "Subcomponent",
+    "Port",
+    "Reservoir",
+    "source",
+    "sink",
+    "converter",
+    "storage",
     "CashFlow",
     "Cost",
     "Resource",

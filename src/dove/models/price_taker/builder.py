@@ -11,14 +11,13 @@ within the DOVE framework. A price taker represents a market participant that
 accepts energy market prices as given and optimizes operations accordingly.
 
 The PriceTakerBuilder constructs a Pyomo optimization model with:
-- Sets for components (storage and non-storage), resources, and time periods
-- Variables for resource flows, state of charge, and charge/discharge rates
-- Constraints for resource balances, capacity limits, and storage operations
+- Sets for flows, reservoirs, resources, and time periods
+- Variables for port flows and reservoir levels
+- Constraints for resource balances, flow envelopes, and reservoir dynamics
 - An economic objective function optimizing market participation
 
-The model incorporates both standard generation/consumption components and
-storage components with their associated charge/discharge dynamics and state
-of charge tracking.
+Storage is not special-cased: its charge and discharge are ordinary port flows
+on the shared resource bus, and its stored level is an ordinary reservoir.
 
 Notes
 -----
@@ -113,8 +112,7 @@ class PriceTakerBuilder(BaseModelBuilder):
         """
         Extract results from the solved model into a DataFrame.
 
-        Collects flow values for all resources produced or consumed by components,
-        as well as state of charge and charge/discharge rates for storage components.
+        Collects each port's flow (signed by direction) and each reservoir's level.
 
         Returns
         -------
@@ -127,19 +125,20 @@ class PriceTakerBuilder(BaseModelBuilder):
         T = self.system.dispatch_window
         net_cashflow = [0.0] * len(T)
         for comp in self.system.components:
-            for res in comp.produces + comp.consumes:
-                # Since everything is defined as positive flow, we need to flip the sign
-                # to make it clear if the component is producing or consuming
-                sign = -1 if res in comp.consumes else 1
-                direction = "consumes" if sign == -1 else "produces"
-                vals = [pyo.value(m.flow[comp.name, res.name, t]) * sign for t in T]
-                data[f"{comp.name}_{res.name}_{direction}"] = vals
+            for port in comp.ports:
+                # Everything is a positive flow; flip the sign on "in" ports so the
+                # column reads as a consumption.
+                sign = -1 if port.direction == "in" else 1
+                label = "consumes" if port.direction == "in" else "produces"
+                key = (comp.name, port.key, port.direction)
+                vals = [pyo.value(m.flow[key, t]) * sign for t in T]
+                data[f"{comp.name}_{port.key}_{label}"] = vals
 
-            if comp.name in m.STORAGE:
-                data[f"{comp.name}_SOC"] = [pyo.value(m.soc[comp.name, t]) for t in T]
-                data[f"{comp.name}_charge"] = [pyo.value(m.charge[comp.name, t]) for t in T]
-                data[f"{comp.name}_discharge"] = [pyo.value(m.discharge[comp.name, t]) for t in T]
-                # Don't really need to print the initial_stored values
+            for reservoir in comp.reservoirs:
+                lkey = (comp.name, reservoir.key)
+                data[f"{comp.name}_{reservoir.key}_level"] = [
+                    pyo.value(m.level[lkey, t]) for t in T
+                ]
 
             for cf in comp.cashflows:
                 for t in T:
@@ -155,16 +154,22 @@ class PriceTakerBuilder(BaseModelBuilder):
         Add sets to the optimization model.
 
         Creates sets for:
-        - NON_STORAGE: Non-storage components
-        - STORAGE: Storage components
+        - FLOW: flows, keyed (component, port_key, direction)
+        - LEVEL: reservoirs, keyed (component, reservoir_key)
+        - RAMP_FLOW: the subset of flows that declare a ramp frequency (gets
+          MILP binaries). Scoped per flow, so a model pays for binaries only on
+          the flows that ask for them.
         - R: Resources
         - T: Time periods (ordered)
         """
-        non_storage_comp_names = self.model.system.non_storage_comp_names
-        storage_comp_names = self.model.system.storage_comp_names
+        system = self.model.system
 
-        self.model.NON_STORAGE = pyo.Set(initialize=non_storage_comp_names)
-        self.model.STORAGE = pyo.Set(initialize=storage_comp_names)
+        self.model.FLOW = pyo.Set(initialize=system.flow_keys, dimen=3)
+        self.model.LEVEL = pyo.Set(initialize=system.level_keys, dimen=2)
+        ramp_flows = [
+            key for key, port in system.port_map.items() if getattr(port, "ramp_freq", 0) > 0
+        ]
+        self.model.RAMP_FLOW = pyo.Set(initialize=ramp_flows, dimen=3)
         self.model.R = pyo.Set(initialize=[r.name for r in self.system.resources])
         self.model.T = pyo.Set(initialize=self.system.dispatch_window, ordered=True)
 
@@ -173,48 +178,57 @@ class PriceTakerBuilder(BaseModelBuilder):
         Add decision variables to the optimization model.
 
         Creates variables for:
-        - flow: Resource flow for non-storage components
-        - SOC: State of charge for storage components
-        - charge: Charging activity for storage components
-        - discharge: Discharging activity for storage components
-        - initial_stored: Initial level for storage components
-        - ramp_up/ramp_down: Track ramping between time periods
-        - ramp_up_bin/ramp_down_bin: Binary indicators for ramping events
-        - steady_bin: Binary indicator for steady state operation
+        - flow: one per port, keyed (component, port_key, direction)
+        - level: one per reservoir, keyed (component, reservoir_key)
+        - initial_level: starting level per reservoir (absolute, bounded by capacity)
+        - ramp_up/ramp_down: track ramping between time periods (RAMP_FLOW only)
+        - ramp_up_bin/ramp_down_bin: binary indicators for ramping events (RAMP_FLOW only)
+        - steady_bin: binary indicator for steady state operation (RAMP_FLOW only)
         """
         m = self.model
-        m.flow = pyo.Var(m.NON_STORAGE, m.R, m.T, within=pyo.NonNegativeReals)
+        # One flow var per port; one level var per reservoir. Storage's charge and
+        # discharge are ordinary port flows, so there is no separate soc/charge/
+        # discharge family and no STORAGE/NON_STORAGE split.
+        m.flow = pyo.Var(m.FLOW, m.T, within=pyo.NonNegativeReals)
+        m.level = pyo.Var(m.LEVEL, m.T, within=pyo.NonNegativeReals)
 
-        # Storage Variables
-        m.soc = pyo.Var(m.STORAGE, m.T, within=pyo.NonNegativeReals)
-        m.charge = pyo.Var(m.STORAGE, m.T, within=pyo.NonNegativeReals)
-        m.discharge = pyo.Var(m.STORAGE, m.T, within=pyo.NonNegativeReals)
-        m.initial_stored = pyo.Var(m.STORAGE, within=pyo.NonNegativeReals, bounds=(0, 1))
+        # initial_level is ABSOLUTE (unlike DOVE's fractional initial_stored), so
+        # its upper bound must be stated explicitly as the reservoir's level capacity.
+        reservoir_map = self.system.reservoir_map
 
-        # Don't add ramping variables if no component has ramp frequency
-        # This is to avoid unnecessary complexity in the model
-        has_ramp_freq = any(
-            hasattr(comp, "ramp_freq") and comp.ramp_freq > 0 for comp in self.system.components
-        )
-        if has_ramp_freq:
-            # `ramp_up` and `ramp_down` vars are made for the sole purpose of tracking ramp events when
-            # `ramp_freq` > 0. They are not meant to be thought of as representing physical flows within
-            # the model, but only as a way of managing `flow` for binary events. The real use for
-            # `ramp_up` and `ramp_down` is when the binary vars set them to 0 which forces `flow` to 0.
-            # These variables are not meant to be thought of as flow differential, so don't try to use
-            # them in any objective functions.
-            m.ramp_up = pyo.Var(m.NON_STORAGE, m.T, within=pyo.NonNegativeReals)
-            m.ramp_down = pyo.Var(m.NON_STORAGE, m.T, within=pyo.NonNegativeReals)
-            m.ramp_up_bin = pyo.Var(m.NON_STORAGE, m.T, within=pyo.Binary)
-            m.ramp_down_bin = pyo.Var(m.NON_STORAGE, m.T, within=pyo.Binary)
-            m.steady_bin = pyo.Var(m.NON_STORAGE, m.T, within=pyo.Binary)
+        def _init_bounds(_m: pyo.ConcreteModel, cname: str, rkey: str) -> tuple[float, float]:
+            reservoir = reservoir_map[(cname, rkey)]
+            assert reservoir.capacity is not None, (
+                f"{cname}.{rkey}: storage requires a level capacity"
+            )
+            return (0.0, reservoir.capacity)
+
+        m.initial_level = pyo.Var(m.LEVEL, within=pyo.NonNegativeReals, bounds=_init_bounds)
+
+        # Ramp-tracking vars are declared only over the flows that set ramp_freq>0
+        # (RAMP_FLOW), not the whole flow set. They track ramp events for the
+        # frequency limit; the binaries force the flow difference to 0 when unset.
+        # Not physical flows -- don't use them in the objective.
+        if len(m.RAMP_FLOW) > 0:
+            m.ramp_up = pyo.Var(m.RAMP_FLOW, m.T, within=pyo.NonNegativeReals)
+            m.ramp_down = pyo.Var(m.RAMP_FLOW, m.T, within=pyo.NonNegativeReals)
+            m.ramp_up_bin = pyo.Var(m.RAMP_FLOW, m.T, within=pyo.Binary)
+            m.ramp_down_bin = pyo.Var(m.RAMP_FLOW, m.T, within=pyo.Binary)
+            m.steady_bin = pyo.Var(m.RAMP_FLOW, m.T, within=pyo.Binary)
 
     def _add_transfer_block(self) -> None:
         """
         Add a block to the optimization model to handle constraints related to resource transfer.
+
+        Only components that carry a transfer_fn get a block; storage's physics is
+        the level balance, not a transfer.
         """
         m = self.model
-        m.transfer = pyo.Block(m.NON_STORAGE, m.T, rule=prl.transfer_block_rule)
+        transfer_comps = [
+            c.name for c in self.system.components if c.transfer_fn is not None
+        ]
+        m.TRANSFER_COMP = pyo.Set(initialize=transfer_comps)
+        m.transfer = pyo.Block(m.TRANSFER_COMP, m.T, rule=prl.transfer_block_rule)
 
     def _add_constraints(self) -> None:
         """
@@ -222,43 +236,46 @@ class PriceTakerBuilder(BaseModelBuilder):
 
         Adds various constraints including:
         - Resource transfer constraints
-        - Capacity constraints
-        - Minimum constraints
+        - Flow capacity and minimum constraints (per flow, charge/discharge included)
         - Resource balance constraints
-        - Storage balance constraints
-        - Charging/discharging limits
-        - State of charge limits
+        - Reservoir level balance, level limit, and level minimum constraints
+        - Initial and periodic level constraints
         - Ramping constraints (rate limits and frequency limits)
         - Steady state definition and state selection
         """
         m = self.model
 
-        m.capacity = pyo.Constraint(m.NON_STORAGE, m.T, rule=prl.capacity_rule)
-        m.minimum = pyo.Constraint(m.NON_STORAGE, m.T, rule=prl.minimum_rule)
+        # Envelope constraints, per flow. Capacity and minimum apply to every
+        # flow (storage charge/discharge included -- that is what folds the old
+        # charge_limit/discharge_limit/soc minimum into one uniform pair).
+        m.capacity = pyo.Constraint(m.FLOW, m.T, rule=prl.capacity_rule)
+        m.minimum = pyo.Constraint(m.FLOW, m.T, rule=prl.minimum_rule)
 
         m.resource_balance = pyo.Constraint(m.R, m.T, rule=prl.balance_rule)
 
-        # Storage Constraints
-        m.storage_balance = pyo.Constraint(m.STORAGE, m.T, rule=prl.storage_balance_rule)
-        m.charge_limit = pyo.Constraint(m.STORAGE, m.T, rule=prl.charge_limit_rule)
-        m.discharge_limit = pyo.Constraint(m.STORAGE, m.T, rule=prl.discharge_limit_rule)
-        m.soc_limit = pyo.Constraint(m.STORAGE, m.T, rule=prl.soc_limit_rule)
-        m.initial_storage = pyo.Constraint(m.STORAGE, rule=prl.initial_storage_rule)
-        m.periodic_storage = pyo.Constraint(m.STORAGE, rule=prl.periodic_storage_rule)
+        # Reservoir Constraints
+        m.level_balance = pyo.Constraint(m.LEVEL, m.T, rule=prl.level_balance_rule)
+        m.level_limit = pyo.Constraint(m.LEVEL, m.T, rule=prl.level_limit_rule)
+        m.level_minimum = pyo.Constraint(m.LEVEL, m.T, rule=prl.level_minimum_rule)
+        m.initial_storage = pyo.Constraint(m.LEVEL, rule=prl.initial_storage_rule)
+        m.periodic_storage = pyo.Constraint(m.LEVEL, rule=prl.periodic_storage_rule)
 
-        # Ramp Constraints
-        m.ramp_up_limit = pyo.Constraint(m.NON_STORAGE, m.T, rule=prl.ramp_up_rule)
-        m.ramp_down_limit = pyo.Constraint(m.NON_STORAGE, m.T, rule=prl.ramp_down_rule)
+        # Ramp rate limits, per flow. Scoped to flows on components with no
+        # reservoir, reproducing today's exclusion of storage from ramp rules (PARITY: a
+        # uniform ramp_limit=1.0 default would otherwise emit storage ramp rows
+        # absent from the baseline -- see rulelib _ramps_apply).
+        m.ramp_up_limit = pyo.Constraint(m.FLOW, m.T, rule=prl.ramp_up_rule)
+        m.ramp_down_limit = pyo.Constraint(m.FLOW, m.T, rule=prl.ramp_down_rule)
 
-        # Ramp Frequency Constraints
-        m.ramp_track_up = pyo.Constraint(m.NON_STORAGE, m.T, rule=prl.ramp_track_up_rule)
-        m.ramp_track_down = pyo.Constraint(m.NON_STORAGE, m.T, rule=prl.ramp_track_down_rule)
-        m.ramp_bin_up = pyo.Constraint(m.NON_STORAGE, m.T, rule=prl.ramp_bin_up_rule)
-        m.ramp_bin_down = pyo.Constraint(m.NON_STORAGE, m.T, rule=prl.ramp_bin_down_rule)
-        m.state_selection = pyo.Constraint(m.NON_STORAGE, m.T, rule=prl.state_selection_rule)
-        m.steady_state_upper = pyo.Constraint(m.NON_STORAGE, m.T, rule=prl.steady_state_upper_rule)
-        m.steady_state_lower = pyo.Constraint(m.NON_STORAGE, m.T, rule=prl.steady_state_lower_rule)
-        m.ramp_freq_window = pyo.Constraint(m.NON_STORAGE, m.T, rule=prl.ramp_freq_window_rule)
+        # Ramp Frequency Constraints -- only over RAMP_FLOW (the flows with binaries).
+        m.ramp_track_up = pyo.Constraint(m.RAMP_FLOW, m.T, rule=prl.ramp_track_up_rule)
+        m.ramp_track_down = pyo.Constraint(m.RAMP_FLOW, m.T, rule=prl.ramp_track_down_rule)
+        m.ramp_bin_up = pyo.Constraint(m.RAMP_FLOW, m.T, rule=prl.ramp_bin_up_rule)
+        m.ramp_bin_down = pyo.Constraint(m.RAMP_FLOW, m.T, rule=prl.ramp_bin_down_rule)
+        m.state_selection = pyo.Constraint(m.RAMP_FLOW, m.T, rule=prl.state_selection_rule)
+        m.steady_state_upper = pyo.Constraint(m.RAMP_FLOW, m.T, rule=prl.steady_state_upper_rule)
+        m.steady_state_lower = pyo.Constraint(m.RAMP_FLOW, m.T, rule=prl.steady_state_lower_rule)
+        m.ramp_freq_window = pyo.Constraint(m.RAMP_FLOW, m.T, rule=prl.ramp_freq_window_rule)
 
     def _add_objective(self) -> None:
         """

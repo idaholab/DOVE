@@ -2,88 +2,88 @@
 # ALL RIGHTS RESERVED
 """ """
 
-from itertools import product
-
 import pandas as pd
 import pyomo.environ as pyo
 import pytest
 
 import dove.core as dc
 from dove.models import BUILDER_REGISTRY
+from dove.models.price_taker.rulelib import get_cashflow_dispatch_value
+
+# Flow keys are (component, port_key, direction); level keys are (component, reservoir_key).
+# Pyomo flattens m.flow[(c,p,d), t] -> (c, p, d, t) and m.level[(c,r), t] -> (c, r, t).
+FLOW_KEYS = [
+    ("steam_source", "steam", "out"),
+    ("steam_to_elec_converter", "steam", "in"),
+    ("steam_to_elec_converter", "electricity", "out"),
+    ("elec_sink", "electricity", "in"),
+    ("steam_storage", "steam", "in"),
+    ("steam_storage", "steam", "out"),
+    ("elec_storage", "electricity", "in"),
+    ("elec_storage", "electricity", "out"),
+]
+LEVEL_KEYS = [
+    ("steam_storage", "steam"),
+    ("elec_storage", "electricity"),
+]
+# Only the converter's principal (steam in) sets ramp_freq>0, so it alone gets MILP binaries.
+RAMP_FLOW_KEYS = [("steam_to_elec_converter", "steam", "in")]
 
 
 @pytest.fixture()
 def create_example_system():
     """
-    This establishes a simple system on which we can test the builder.
-    It features multiple resources, multiple storage and non-storage components, and multiple timesteps.
+    A simple system to test the builder on: multiple resources, storage and
+    non-storage components, multiple timesteps.
     """
-
-    ### Set up resources
-
     steam = dc.Resource("steam")
     elec = dc.Resource("electricity")
-
     resources = [steam, elec]
 
-    ### Set up components
-
-    # Non-storage
-    steam_source = dc.Source(
+    steam_source = dc.source(
         name="steam_source",
-        produces=steam,
-        installed_capacity=2.0,
+        resource=steam,
+        flow=dc.Port(capacity=2.0),
     )
 
-    steam_to_elec_converter = dc.Converter(
+    steam_to_elec_converter = dc.converter(
         name="steam_to_elec_converter",
-        installed_capacity=1.0,
         consumes=[steam],
         produces=[elec],
-        capacity_resource=steam,
-        ramp_freq=2,
-        ramp_limit=0.4,
+        principal=dc.Port(resource=steam, capacity=1.0, ramp_limit=0.4, ramp_freq=2),
         transfer_fn=dc.RatioTransfer(input_resources={steam: 1.0}, output_resources={elec: 0.5}),
     )
 
-    elec_sink = dc.Sink(
+    elec_sink = dc.sink(
         name="elec_sink",
-        consumes=elec,
-        demand_profile=[1.0, 1.0, 1.0],
-        min_demand_profile=[0.5, 0.5, 0.5],
+        resource=elec,
+        flow=dc.Port(profile=[1.0, 1.0, 1.0], min_profile=[0.5, 0.5, 0.5]),
         cashflows=[
             dc.Revenue(name="sales", price_profile=[3.0, 0.0, 1.0]),
             dc.Cost(name="incidental", alpha=1.0),
         ],
     )
 
-    # Storage
-    steam_storage = dc.Storage(
+    # initial is ABSOLUTE now: old initial_stored was a fraction of installed_capacity,
+    # so 0.5*1.0 = 0.5 and 0.2*2.0 = 0.4.
+    steam_storage = dc.storage(
         name="steam_storage",
         resource=steam,
-        installed_capacity=1.0,
-        initial_stored=0.5,
-        periodic_level=True,
+        reservoir=dc.Reservoir(capacity=1.0, initial=0.5, periodic=True),
     )
 
-    elec_storage = dc.Storage(
+    # Rates were fractions of capacity: 0.5*2.0 = 1.0 charge, 0.25*2.0 = 0.5 discharge.
+    elec_storage = dc.storage(
         name="elec_storage",
         resource=elec,
-        max_charge_rate=0.5,
-        max_discharge_rate=0.25,
-        installed_capacity=2.0,
-        initial_stored=0.2,
-        periodic_level=False,
+        reservoir=dc.Reservoir(capacity=2.0, initial=0.4, periodic=False),
+        charge=dc.Port(capacity=1.0),
+        discharge=dc.Port(capacity=0.5),
     )
 
     components = [steam_source, steam_to_elec_converter, elec_sink, steam_storage, elec_storage]
-
-    ### Set up times
     dispatch_window = [0, 1, 2]
-
-    ### Create and return system
-    sys = dc.System(components, resources, dispatch_window)
-    return sys
+    return dc.System(components, resources, dispatch_window)
 
 
 @pytest.fixture()
@@ -92,162 +92,84 @@ def builder_setup(create_example_system):
     price_taker_builder = price_taker_builder_cls(create_example_system)
     price_taker_builder.model = pyo.ConcreteModel()
     price_taker_builder.model.system = price_taker_builder.system
-
     return price_taker_builder
 
 
 @pytest.mark.unit()
 def test_add_sets(builder_setup):
-    # Call method under test
     builder_setup._add_sets()
-
-    # Find the actual pyo.Set objects and extract data as tuples of strings
-
     m = builder_setup.model
 
-    actual_non_storage = m.NON_STORAGE.data()
-    actual_storage = m.STORAGE.data()
-    actual_r = m.R.data()
-    actual_t = m.T.data()
-
-    # Find the expected values for the sets as lists of strings
-
-    sys = builder_setup.system
-
-    expected_non_storage = sys.non_storage_comp_names
-    expected_storage = sys.storage_comp_names
-    expected_r = [r.name for r in sys.resources]
-    expected_t = sys.dispatch_window
-
-    # Convert both actual (tuple) and expected (list) values to the same types and check their values
-
-    assert set(actual_non_storage) == set(expected_non_storage)
-    assert set(actual_storage) == set(expected_storage)
-    assert set(actual_r) == set(expected_r)
-    assert list(actual_t) == expected_t  # We do care about the order for this one
+    assert set(m.FLOW.data()) == set(FLOW_KEYS)
+    assert set(m.LEVEL.data()) == set(LEVEL_KEYS)
+    assert set(m.RAMP_FLOW.data()) == set(RAMP_FLOW_KEYS)
+    assert set(m.R.data()) == {"steam", "electricity"}
+    assert list(m.T.data()) == [0, 1, 2]  # order matters here
 
 
 @pytest.mark.unit()
 def test_add_variables(builder_setup):
-    # Add sets to builder so the variables can use them
     builder_setup._add_sets()
-
-    # Call method under test
     builder_setup._add_variables()
-
-    # Find the actual pyo.Var objects and extract data into dicts, then get the set of keys
-    # We care about the keys because these are the bins for the var to later populate with values
-
     m = builder_setup.model
+    T = [0, 1, 2]
 
-    actual_flow_keys = set(m.flow.get_values().keys())
+    expected_flow = {(c, p, d, t) for (c, p, d) in FLOW_KEYS for t in T}
+    expected_level = {(c, r, t) for (c, r) in LEVEL_KEYS for t in T}
+    expected_initial = set(LEVEL_KEYS)
+    expected_ramp = {(c, p, d, t) for (c, p, d) in RAMP_FLOW_KEYS for t in T}
 
-    actual_soc_keys = set(m.soc.get_values().keys())
-    actual_charge_keys = set(m.charge.get_values().keys())
-    actual_discharge_keys = set(m.discharge.get_values().keys())
+    assert set(m.flow.get_values().keys()) == expected_flow
+    assert set(m.level.get_values().keys()) == expected_level
+    assert set(m.initial_level.get_values().keys()) == expected_initial
 
-    actual_ramp_up_keys = set(m.ramp_up.get_values().keys())
-    actual_ramp_down_keys = set(m.ramp_down.get_values().keys())
-    actual_ramp_up_bin_keys = set(m.ramp_up_bin.get_values().keys())
-    actual_ramp_down_bin_keys = set(m.ramp_down_bin.get_values().keys())
-    actual_steady_bin_keys = set(m.steady_bin.get_values().keys())
-
-    # Build combinations for keys in expected content of vars
-
-    sys = builder_setup.system
-    res_names = [r.name for r in sys.resources]
-
-    expected_flow_keys = set(product(sys.non_storage_comp_names, res_names, sys.dispatch_window))
-    expected_storage_keys = set(product(sys.storage_comp_names, sys.dispatch_window))
-    expected_ramp_keys = set(product(sys.non_storage_comp_names, sys.dispatch_window))
-
-    # Check that sets of keys are as expected
-    assert actual_flow_keys == expected_flow_keys
-
-    assert actual_soc_keys == expected_storage_keys
-    assert actual_charge_keys == expected_storage_keys
-    assert actual_discharge_keys == expected_storage_keys
-
-    assert actual_ramp_up_keys == expected_ramp_keys
-    assert actual_ramp_down_keys == expected_ramp_keys
-    assert actual_ramp_up_bin_keys == expected_ramp_keys
-    assert actual_ramp_down_bin_keys == expected_ramp_keys
-    assert actual_steady_bin_keys == expected_ramp_keys
+    assert set(m.ramp_up.get_values().keys()) == expected_ramp
+    assert set(m.ramp_down.get_values().keys()) == expected_ramp
+    assert set(m.ramp_up_bin.get_values().keys()) == expected_ramp
+    assert set(m.ramp_down_bin.get_values().keys()) == expected_ramp
+    assert set(m.steady_bin.get_values().keys()) == expected_ramp
 
 
 @pytest.mark.unit()
 def test_add_transfer_block(builder_setup):
     builder_setup._add_sets()
     builder_setup._add_variables()
-    builder_setup._add_transfer_block()  # Method under test
-
+    builder_setup._add_transfer_block()
     m = builder_setup.model
+
     b = getattr(m, "transfer", None)
     assert b is not None
+    # Only the converter carries a transfer_fn, so only it gets a block.
+    expected_keys = {("steam_to_elec_converter", t) for t in [0, 1, 2]}
+    assert set(b.keys()) == expected_keys
 
-    # Check that the keys are correct
-    expected_keys = [
-        ("steam_source", 0),
-        ("steam_source", 1),
-        ("steam_source", 2),
-        ("steam_to_elec_converter", 0),
-        ("steam_to_elec_converter", 1),
-        ("steam_to_elec_converter", 2),
-        ("elec_sink", 0),
-        ("elec_sink", 1),
-        ("elec_sink", 2),
-    ]
-
-    assert set(b.keys()) == set(expected_keys)
-
-    # Set up required vars for input
-    # Recall that for the converter, input == output/0.5
+    # Transfer: steam/1.0 == electricity/0.5  <=>  steam == 2*electricity.
     m.flow.set_values(
         {
-            ("steam_to_elec_converter", "steam",       0): 0.0,
-            ("steam_to_elec_converter", "electricity", 0): 1.0,  # Out > 0.5 * In -> constr fails
-
-            ("steam_to_elec_converter", "steam",       1): 2.0,
-            ("steam_to_elec_converter", "electricity", 1): 1.0,  # Out == 0.5 * In -> constr satisfied
-
-            ("steam_to_elec_converter", "steam",       2): 1.0,
-            ("steam_to_elec_converter", "electricity", 2): 0.0,  # Out < 0.5 * In -> constr fails
+            ("steam_to_elec_converter", "steam", "in", 0): 0.0,
+            ("steam_to_elec_converter", "electricity", "out", 0): 1.0,  # 0 == 2 -> fails
+            ("steam_to_elec_converter", "steam", "in", 1): 2.0,
+            ("steam_to_elec_converter", "electricity", "out", 1): 1.0,  # 2 == 2 -> ok
+            ("steam_to_elec_converter", "steam", "in", 2): 1.0,
+            ("steam_to_elec_converter", "electricity", "out", 2): 0.0,  # 1 == 0 -> fails
         }
-    )  # fmt: skip
-
-    # Expected results
-    expected_transfer_result = {
-        ("steam_to_elec_converter", 0): [False],
-        ("steam_to_elec_converter", 1): [True],
-        ("steam_to_elec_converter", 2): [False],
+    )
+    expected = {
+        ("steam_to_elec_converter", 0): False,
+        ("steam_to_elec_converter", 1): True,
+        ("steam_to_elec_converter", 2): False,
     }
-
-    # Check that the correct constraint has been added to the block
-    for cname, time in expected_keys:
-        transfer_constr = getattr(b[cname, time], "transfer_constr", None)
-
-        # Constraint should only be created if the component deals with multiple resources
-        if cname == "steam_to_elec_converter":
-            # Verify constraint
-            assert transfer_constr is not None
-            assert set(transfer_constr.keys()) == {0}  # Only one requirement for this transfer
-            assert transfer_constr[0].equality
-
-            satisfies_bounds = (
-                transfer_constr[0].lb <= transfer_constr[0].body() <= transfer_constr[0].ub
-            )
-            assert satisfies_bounds == expected_transfer_result[(cname, time)][0]
-        else:
-            assert transfer_constr is None
+    for key, feasible in expected.items():
+        constr = b[key].transfer_constr
+        assert set(constr.keys()) == {0}  # one requirement for this transfer
+        assert constr[0].equality
+        assert (constr[0].lb <= constr[0].body() <= constr[0].ub) == feasible
 
 
 @pytest.fixture()
 def add_constraints_setup(builder_setup):
-    # Add sets and variables to builder so the constraints can use them
     builder_setup._add_sets()
     builder_setup._add_variables()
-
-    # Call method under test
     builder_setup._add_constraints()
     return builder_setup
 
@@ -261,35 +183,28 @@ def check_constraint():
         expected_result: dict,
     ) -> None:
         """
-        Ensure constraint is correct by checking that it exists, that the keys are correct,
-        that it is of the type (equality/inequality) expected, and that it is satisfied when expected.
+        Ensure a constraint exists, has the expected keys and (in)equality type, and
+        is satisfied exactly where expected.
 
         Parameters
         ----------
-        model: pyo.ConcreteModel
-            The Pyomo model on which the constraints are being tested.
-        constr_name: str
-            The expected name of the constraint on the model.
-        is_equality_constr: bool
-            Whether this constraint is expected to be an equality constraint (created with ==).
-        expected_result: dict
-            A dict with keys that are tuples that mirror the expected keys of the constraint (or bins for the
-            constraint to populate) and values that are bools with the expected feasibility of the constraint.
+        model : pyo.ConcreteModel
+            The model holding the constraint.
+        constr_name : str
+            The constraint's attribute name on the model.
+        is_equality_constr : bool
+            Whether the constraint is an equality (created with ==).
+        expected_result : dict
+            Maps each expected constraint key (a tuple) to the bool feasibility expected there.
         """
         actual_constr = getattr(model, constr_name, None)
-
         assert actual_constr is not None
         assert set(actual_constr.keys()) == set(expected_result.keys())
 
-        for (
-            case,  # Cases are tuples (e.g., ("steam_source", 0))
-            value,  # Values are bools (for whether the constraint should be feasible)
-        ) in expected_result.items():
+        for case, value in expected_result.items():
             specific_constr = actual_constr[case]
-
             assert specific_constr.equality == is_equality_constr
             assert specific_constr.has_lb() or specific_constr.has_ub()
-
             satisfies_lb = (
                 (specific_constr.body() >= specific_constr.lb) if specific_constr.has_lb() else True
             )
@@ -302,128 +217,135 @@ def check_constraint():
 
 
 @pytest.mark.unit()
-def test_add_constraints_adds_capacity_constraint(add_constraints_setup, check_constraint):
+def test_capacity_constraint(add_constraints_setup, check_constraint):
     m = add_constraints_setup.model
-
-    # Set up required vars for input
-    # Recall that:
-    # steam_source.max_capacity_profile == [2.0, 2.0, 2.0]
-    # steam_to_elec_converter.max_capacity_profile == [1.0, 1.0, 1.0]
-    # elec_sink.max_capacity_profile == [1.0, 1.0, 1.0]
+    # Capacity now covers EVERY flow, storage charge/discharge included. Set one flow
+    # per bounded port under/at/over its cap. The converter's electricity "out" port is
+    # unbounded (pinned by the transfer fn), so it gets no capacity constraint.
     m.flow.set_values(
         {
-            ("steam_source", "steam", 0): 1.0,  # < max capacity -> constr satisfied
-            ("steam_source", "steam", 1): 2.0,  # = max capacity -> constr satisfied
-            ("steam_source", "steam", 2): 3.0,  # > max capacity -> constr fails
-            ("steam_to_elec_converter", "steam", 0): 0.0,  # < max capacity -> constr satisfied
-            ("steam_to_elec_converter", "steam", 1): 1.0,  # = max capacity -> constr satisfied
-            ("steam_to_elec_converter", "steam", 2): 2.0,  # > max capacity -> constr fails
-            ("elec_sink", "electricity", 0): 0.0,  # < max capacity -> constr satisfied
-            ("elec_sink", "electricity", 1): 1.0,  # = max capacity -> constr satisfied
-            ("elec_sink", "electricity", 2): 2.0,  # > max capacity -> constr fails
+            ("steam_source", "steam", "out", 0): 1.0,  # < 2.0 ok
+            ("steam_source", "steam", "out", 1): 2.0,  # = 2.0 ok
+            ("steam_source", "steam", "out", 2): 3.0,  # > 2.0 fail
+            ("steam_to_elec_converter", "steam", "in", 0): 0.0,  # < 1.0 ok
+            ("steam_to_elec_converter", "steam", "in", 1): 1.0,  # = 1.0 ok
+            ("steam_to_elec_converter", "steam", "in", 2): 2.0,  # > 1.0 fail
+            ("elec_sink", "electricity", "in", 0): 0.0,  # < 1.0 ok
+            ("elec_sink", "electricity", "in", 1): 1.0,  # = 1.0 ok
+            ("elec_sink", "electricity", "in", 2): 2.0,  # > 1.0 fail
+            ("steam_storage", "steam", "in", 0): 0.0,
+            ("steam_storage", "steam", "in", 1): 1.0,  # = 1.0 ok
+            ("steam_storage", "steam", "in", 2): 2.0,  # > 1.0 fail
+            ("steam_storage", "steam", "out", 0): 0.0,
+            ("steam_storage", "steam", "out", 1): 1.0,
+            ("steam_storage", "steam", "out", 2): 0.0,
+            ("elec_storage", "electricity", "in", 0): 0.0,
+            ("elec_storage", "electricity", "in", 1): 1.0,  # = 1.0 ok
+            ("elec_storage", "electricity", "in", 2): 2.0,  # > 1.0 fail
+            ("elec_storage", "electricity", "out", 0): 0.0,
+            ("elec_storage", "electricity", "out", 1): 0.5,  # = 0.5 ok
+            ("elec_storage", "electricity", "out", 2): 1.0,  # > 0.5 fail
         }
     )
 
-    # Expected results
-    expected_cap_result = {
-        ("steam_source", 0): True,
-        ("steam_source", 1): True,
-        ("steam_source", 2): False,
-        ("steam_to_elec_converter", 0): True,
-        ("steam_to_elec_converter", 1): True,
-        ("steam_to_elec_converter", 2): False,
-        ("elec_sink", 0): True,
-        ("elec_sink", 1): True,
-        ("elec_sink", 2): False,
+    expected = {
+        ("steam_source", "steam", "out", 0): True,
+        ("steam_source", "steam", "out", 1): True,
+        ("steam_source", "steam", "out", 2): False,
+        ("steam_to_elec_converter", "steam", "in", 0): True,
+        ("steam_to_elec_converter", "steam", "in", 1): True,
+        ("steam_to_elec_converter", "steam", "in", 2): False,
+        ("elec_sink", "electricity", "in", 0): True,
+        ("elec_sink", "electricity", "in", 1): True,
+        ("elec_sink", "electricity", "in", 2): False,
+        ("steam_storage", "steam", "in", 0): True,
+        ("steam_storage", "steam", "in", 1): True,
+        ("steam_storage", "steam", "in", 2): False,
+        ("steam_storage", "steam", "out", 0): True,
+        ("steam_storage", "steam", "out", 1): True,
+        ("steam_storage", "steam", "out", 2): True,
+        ("elec_storage", "electricity", "in", 0): True,
+        ("elec_storage", "electricity", "in", 1): True,
+        ("elec_storage", "electricity", "in", 2): False,
+        ("elec_storage", "electricity", "out", 0): True,
+        ("elec_storage", "electricity", "out", 1): True,
+        ("elec_storage", "electricity", "out", 2): False,
     }
-
-    # Verify constraint
-    check_constraint(m, "capacity", False, expected_cap_result)
+    check_constraint(m, "capacity", False, expected)
 
 
 @pytest.mark.unit()
-def test_add_constraints_adds_minimum_constraint(add_constraints_setup, check_constraint):
+def test_minimum_constraint(add_constraints_setup, check_constraint):
     m = add_constraints_setup.model
-
-    # Set up required vars for input
-    # Recall that elec_sink.min_capacity_profile == [0.5, 0.5, 0.5]; default is [0.0, 0.0, 0.0]
+    # minimum is registered over every BOUNDED flow (skipped only when fixed or with no
+    # envelope at all). Flows with no explicit minimum get a trivial >= 0; elec_sink
+    # carries a real minimum (min_profile [0.5,0.5,0.5]). The unbounded converter
+    # electricity-out flow is skipped. Set a representative subset and check both a
+    # trivial-minimum flow and the real-minimum one.
     m.flow.set_values(
         {
-            ("steam_source", "steam", 0): 0.0,  # = min capacity -> constr satisfied
-            ("steam_source", "steam", 1): 0.0,  # = min capacity -> constr satisfied
-            ("steam_source", "steam", 2): 0.0,  # = min capacity -> constr satisfied
-            ("steam_to_elec_converter", "steam", 0): 0.0,  # = min capacity -> constr satisfied
-            ("steam_to_elec_converter", "steam", 1): 0.0,  # = min capacity -> constr satisfied
-            ("steam_to_elec_converter", "steam", 2): 0.0,  # = min capacity -> constr satisfied
-            ("elec_sink", "electricity", 0): 0.0,  # < min capacity -> constr fails
-            ("elec_sink", "electricity", 1): 0.5,  # = min capacity -> constr satisfied
-            ("elec_sink", "electricity", 2): 1.0,  # > min capacity -> constr satisfied
+            ("elec_sink", "electricity", "in", 0): 0.0,  # < 0.5 fail
+            ("elec_sink", "electricity", "in", 1): 0.5,  # = 0.5 ok
+            ("elec_sink", "electricity", "in", 2): 1.0,  # > 0.5 ok
+            ("steam_source", "steam", "out", 0): 0.0,  # >= 0 (trivial) ok
+            ("steam_source", "steam", "out", 1): 1.0,
+            ("steam_source", "steam", "out", 2): 2.0,
         }
     )
-
-    # Expected results
-    expected_min_cap_result = {
-        ("steam_source", 0): True,
-        ("steam_source", 1): True,
-        ("steam_source", 2): True,
-        ("steam_to_elec_converter", 0): True,
-        ("steam_to_elec_converter", 1): True,
-        ("steam_to_elec_converter", 2): True,
-        ("elec_sink", 0): False,
-        ("elec_sink", 1): True,
-        ("elec_sink", 2): True,
+    # minimum covers every bounded flow; assert the keys we set, feasibility per above.
+    expected = {
+        ("elec_sink", "electricity", "in", 0): False,
+        ("elec_sink", "electricity", "in", 1): True,
+        ("elec_sink", "electricity", "in", 2): True,
+        ("steam_source", "steam", "out", 0): True,
+        ("steam_source", "steam", "out", 1): True,
+        ("steam_source", "steam", "out", 2): True,
     }
-
-    # Verify constraint
-    check_constraint(m, "minimum", False, expected_min_cap_result)
+    actual = m.minimum
+    # The unbounded converter electricity-out flow has no minimum constraint.
+    assert ("steam_to_elec_converter", "electricity", "out", 0) not in actual
+    for key, feasible in expected.items():
+        c = actual[key]
+        assert not c.equality
+        assert (c.body() >= c.lb) == feasible
 
 
 @pytest.mark.unit()
-def test_add_constraints_adds_resource_balance_constraint(add_constraints_setup, check_constraint):
+def test_resource_balance_constraint(add_constraints_setup, check_constraint):
     m = add_constraints_setup.model
-
-    # Set up required vars for input
+    # Balance per resource: sum(out) - sum(in) == 0. Storage charge ("in") and discharge
+    # ("out") participate as ordinary flows -- no special storage_change term.
     m.flow.set_values(
         {
-            ("steam_source",            "steam",       0): 1.0,
-            ("steam_to_elec_converter", "steam",       0): 1.0,
-            ("steam_to_elec_converter", "electricity", 0): 1.0,
-            ("elec_sink",               "electricity", 0): 1.0,
-            ("steam_source",            "steam",       1): 2.0,
-            ("steam_to_elec_converter", "steam",       1): 2.0,
-            ("steam_to_elec_converter", "electricity", 1): 1.0,
-            ("elec_sink",               "electricity", 1): 1.0,
-            ("steam_source",            "steam",       2): 1.0,
-            ("steam_to_elec_converter", "steam",       2): 1.0,
-            ("steam_to_elec_converter", "electricity", 2): 1.0,
-            ("elec_sink",               "electricity", 2): 1.0,
-        }
-    )  # fmt: skip
-
-    m.charge.set_values(
-        {
-            ("steam_storage", 0): 0.0,
-            ("steam_storage", 1): 1.0,
-            ("steam_storage", 2): 2.0,
-            ("elec_storage", 0): 0.0,
-            ("elec_storage", 1): 1.0,
-            ("elec_storage", 2): 2.0,
-        }
-    )
-
-    m.discharge.set_values(
-        {
-            ("steam_storage", 0): 1.0,
-            ("steam_storage", 1): 1.0,
-            ("steam_storage", 2): 1.0,
-            ("elec_storage", 0): 1.0,
-            ("elec_storage", 1): 1.0,
-            ("elec_storage", 2): 1.0,
+            # steam: out = source + storage discharge; in = converter + storage charge
+            ("steam_source", "steam", "out", 0): 1.0,
+            ("steam_storage", "steam", "out", 0): 1.0,
+            ("steam_to_elec_converter", "steam", "in", 0): 1.0,
+            ("steam_storage", "steam", "in", 0): 0.0,  # out 2 - in 1 = 1 != 0 -> fail
+            ("steam_source", "steam", "out", 1): 2.0,
+            ("steam_storage", "steam", "out", 1): 1.0,
+            ("steam_to_elec_converter", "steam", "in", 1): 2.0,
+            ("steam_storage", "steam", "in", 1): 1.0,  # out 3 - in 3 = 0 -> ok
+            ("steam_source", "steam", "out", 2): 1.0,
+            ("steam_storage", "steam", "out", 2): 1.0,
+            ("steam_to_elec_converter", "steam", "in", 2): 1.0,
+            ("steam_storage", "steam", "in", 2): 2.0,  # out 2 - in 3 = -1 -> fail
+            # electricity: out = converter + storage discharge; in = sink + storage charge
+            ("steam_to_elec_converter", "electricity", "out", 0): 1.0,
+            ("elec_storage", "electricity", "out", 0): 1.0,
+            ("elec_sink", "electricity", "in", 0): 1.0,
+            ("elec_storage", "electricity", "in", 0): 0.0,  # out 2 - in 1 = 1 -> fail
+            ("steam_to_elec_converter", "electricity", "out", 1): 1.0,
+            ("elec_storage", "electricity", "out", 1): 1.0,
+            ("elec_sink", "electricity", "in", 1): 1.0,
+            ("elec_storage", "electricity", "in", 1): 1.0,  # out 2 - in 2 = 0 -> ok
+            ("steam_to_elec_converter", "electricity", "out", 2): 1.0,
+            ("elec_storage", "electricity", "out", 2): 1.0,
+            ("elec_sink", "electricity", "in", 2): 1.0,
+            ("elec_storage", "electricity", "in", 2): 0.0,  # out 2 - in 1 = 1 -> fail
         }
     )
-
-    # Expected results
-    expected_res_balance_result = {
+    expected = {
         ("steam", 0): False,
         ("steam", 1): True,
         ("steam", 2): False,
@@ -431,542 +353,244 @@ def test_add_constraints_adds_resource_balance_constraint(add_constraints_setup,
         ("electricity", 1): True,
         ("electricity", 2): False,
     }
-
-    # Verify constraint
-    check_constraint(m, "resource_balance", True, expected_res_balance_result)
+    check_constraint(m, "resource_balance", True, expected)
 
 
 @pytest.mark.unit()
-def test_add_constraints_adds_storage_balance_constraint(add_constraints_setup, check_constraint):
+def test_level_balance_constraint(add_constraints_setup, check_constraint):
     m = add_constraints_setup.model
-
-    # Set up required vars for input
-    # Recall that default rte == 1.0; steam_storage initial_stored = 0.5, elec_storage initial_stored = 0.2
-    # initial_stored is now a free pyo.Var (optimizer-chosen by default) rather than a fixed
-    # component attribute, so it must be given a value here too, like charge/discharge/soc.
-    m.initial_stored.set_values(
-        {
-            "steam_storage": 0.5,
-            "elec_storage": 0.2,
-        }
-    )
-
-    m.charge.set_values(
-        {
-            ("steam_storage", 0): 1.0,
-            ("steam_storage", 1): 2.0,
-            ("steam_storage", 2): 0.0,
-            ("elec_storage", 0): 1.0,
-            ("elec_storage", 1): 2.0,
-            ("elec_storage", 2): 0.0,
-        }
-    )
-
-    m.discharge.set_values(
-        {
-            ("steam_storage", 0): 0.0,
-            ("steam_storage", 1): 1.0,
-            ("steam_storage", 2): 0.0,
-            ("elec_storage", 0): 0.0,
-            ("elec_storage", 1): 1.0,
-            ("elec_storage", 2): 0.0,
-        }
-    )
-
-    m.soc.set_values(
-        {
-            ("steam_storage", 0): 0.0,
-            ("steam_storage", 1): 1.0,
-            ("steam_storage", 2): 2.0,
-            ("elec_storage", 0): 0.0,
-            ("elec_storage", 1): 1.0,
-            ("elec_storage", 2): 2.0,
-        }
-    )
-
-    # Expected results
-    expected_storage_balance_result = {
-        ("steam_storage", 0): False,
-        ("steam_storage", 1): True,
-        ("steam_storage", 2): False,
-        ("elec_storage", 0): False,
-        ("elec_storage", 1): True,
-        ("elec_storage", 2): False,
-    }
-
-    # Verify constraint
-    check_constraint(m, "storage_balance", True, expected_storage_balance_result)
-
-
-@pytest.mark.unit()
-def test_add_constraints_adds_charge_limit_constraint(add_constraints_setup, check_constraint):
-    m = add_constraints_setup.model
-
-    # Set up required vars for input
-    # Recall that for steam storage, max_capacity_profile = [1, 1, 1], default max_charge_rate = 1
-    # For elec storage, max_charge_rate = 0.5, max_capacity_profile = [2, 2, 2]
-    m.charge.set_values(
-        {
-            ("steam_storage", 0): 0.0,  # < max_charge_rate * max capacity -> constr satisfied
-            ("steam_storage", 1): 1.0,  # = max_charge_rate * max capacity -> constr satisfied
-            ("steam_storage", 2): 2.0,  # > max_charge_rate * max capacity -> constr fails
-            ("elec_storage", 0): 0.0,  # < max_charge_rate * max capacity -> constr satisfied
-            ("elec_storage", 1): 1.0,  # = max_charge_rate * max capacity -> constr satisfied
-            ("elec_storage", 2): 2.0,  # > max_charge_rate * max capacity -> constr fails
-        }
-    )
-
-    # Expected results
-    expected_charge_limit_result = {
-        ("steam_storage", 0): True,
-        ("steam_storage", 1): True,
-        ("steam_storage", 2): False,
-        ("elec_storage", 0): True,
-        ("elec_storage", 1): True,
-        ("elec_storage", 2): False,
-    }
-
-    # Verify constraint
-    check_constraint(m, "charge_limit", False, expected_charge_limit_result)
-
-
-@pytest.mark.unit()
-def test_add_constraints_adds_discharge_limit_constraint(add_constraints_setup, check_constraint):
-    m = add_constraints_setup.model
-
-    # Set up required vars for input
-    # Recall that for steam storage, max_capacity_profile = [1, 1, 1], default max_discharge_rate = 1
-    # For elec storage, max_capacity_profile = [2, 2, 2], max_discharge_rate = 0.25
-    m.discharge.set_values(
-        {
-            ("steam_storage", 0): 0.0,  # < max_discharge_rate * max capacity -> constr satisfied
-            ("steam_storage", 1): 1.0,  # = max_discharge_rate * max capacity -> constr satisfied
-            ("steam_storage", 2): 2.0,  # > max_discharge_rate * max capacity -> constr fails
-            ("elec_storage", 0): 0.0,  # < max_discharge_rate * max capacity -> constr satisfied
-            ("elec_storage", 1): 0.5,  # = max_discharge_rate * max capacity -> constr satisfied
-            ("elec_storage", 2): 1.0,  # > max_discharge_rate * max capacity -> constr fails
-        }
-    )
-
-    # Expected results
-    expected_discharge_limit_result = {
-        ("steam_storage", 0): True,
-        ("steam_storage", 1): True,
-        ("steam_storage", 2): False,
-        ("elec_storage", 0): True,
-        ("elec_storage", 1): True,
-        ("elec_storage", 2): False,
-    }
-
-    # Verify constraint
-    check_constraint(m, "discharge_limit", False, expected_discharge_limit_result)
-
-
-@pytest.mark.unit()
-def test_add_constraints_adds_soc_limit_constraint(add_constraints_setup, check_constraint):
-    m = add_constraints_setup.model
-
-    # Set up required vars for input
-    # Recall that steam storage max_capacity_profile = [1, 1, 1]; elec storage max_capacity_profile = [2, 2, 2]
-    m.soc.set_values(
-        {
-            ("steam_storage", 0): 0.0,  # < max capacity -> constr satisfied
-            ("steam_storage", 1): 1.0,  # = max capacity -> constr satisfied
-            ("steam_storage", 2): 2.0,  # > max capacity -> constr fails
-            ("elec_storage", 0): 1.0,  # < max capacity -> constr satisfied
-            ("elec_storage", 1): 2.0,  # = max capacity -> constr satisfied
-            ("elec_storage", 2): 3.0,  # > max capacity -> constr fails
-        }
-    )
-
-    # Expected results
-    expected_soc_limit_result = {
-        ("steam_storage", 0): True,
-        ("steam_storage", 1): True,
-        ("steam_storage", 2): False,
-        ("elec_storage", 0): True,
-        ("elec_storage", 1): True,
-        ("elec_storage", 2): False,
-    }
-
-    # Verify constraint
-    check_constraint(m, "soc_limit", False, expected_soc_limit_result)
-
-
-@pytest.mark.unit()
-def test_add_constraints_adds_periodic_storage_constraint(add_constraints_setup, check_constraint):
-    m = add_constraints_setup.model
-
-    # Set up required vars for input
-    # Recall that steam storage initial_stored = 0.5; elec storage periodic_level = False
-    # initial_stored is now a free pyo.Var (optimizer-chosen by default) rather than a fixed
-    # component attribute, so it must be given a value here too, like soc.
-    m.initial_stored.set_values(
-        {
-            "steam_storage": 0.5,
-            "elec_storage": 0.2,
-        }
-    )
-
-    m.soc.set_values(
-        {
-            ("steam_storage", 0): 0.0,
-            ("steam_storage", 1): 1.0,
-            ("steam_storage", 2): 0.0,  # < initial_stored -> constr fails
-            ("elec_storage", 0): 1.0,
-            ("elec_storage", 1): 2.0,
-            ("elec_storage", 2): 2.0,  # no level requirement -> constr skipped
-        }
-    )
-
-    # Expected results
-    expected_periodic_level_result = {"steam_storage": False}
-
-    # Verify constraint
-    check_constraint(m, "periodic_storage", True, expected_periodic_level_result)
-
-
-@pytest.mark.unit()
-def test_add_constraints_adds_ramp_up_limit_constraint(add_constraints_setup, check_constraint):
-    m = add_constraints_setup.model
-
-    # Set up required vars for input
-    # Recall that steam to elec converter ramp_limit = 0.5; max_capacity_profile = [1, 1, 1]
-    # steam_source and elec_sink use the default ramp_limit = 1.0 (no limit), so any flow
-    # within their own capacity trivially satisfies this constraint -- held flat here to
-    # isolate the converter's own ramp_limit = 0.4 as the only case that can fail.
+    # level[t] == prev + in*sqrt(rte) - out/sqrt(rte); rte defaults 1.0. At t=0, prev
+    # is initial_level. steam_storage initial 0.5, elec_storage initial 0.4.
+    m.initial_level.set_values({("steam_storage", "steam"): 0.5, ("elec_storage", "electricity"): 0.4})
     m.flow.set_values(
         {
-            ("steam_to_elec_converter", "steam", 0): 0.0,  # first t -> constraint skipped
-            ("steam_to_elec_converter", "steam", 1): 0.4,  # == max allowed ramp -> constr satisfied
-            ("steam_to_elec_converter", "steam", 2): 1.0,  # > max allowed ramp -> constr fails
-            ("steam_source", "steam", 0): 1.0,
-            ("steam_source", "steam", 1): 1.0,
-            ("steam_source", "steam", 2): 1.0,
-            ("elec_sink", "electricity", 0): 0.75,
-            ("elec_sink", "electricity", 1): 0.75,
-            ("elec_sink", "electricity", 2): 0.75,
+            ("steam_storage", "steam", "in", 0): 1.0,
+            ("steam_storage", "steam", "in", 1): 2.0,
+            ("steam_storage", "steam", "in", 2): 0.0,
+            ("steam_storage", "steam", "out", 0): 0.0,
+            ("steam_storage", "steam", "out", 1): 1.0,
+            ("steam_storage", "steam", "out", 2): 0.0,
+            ("elec_storage", "electricity", "in", 0): 1.0,
+            ("elec_storage", "electricity", "in", 1): 2.0,
+            ("elec_storage", "electricity", "in", 2): 0.0,
+            ("elec_storage", "electricity", "out", 0): 0.0,
+            ("elec_storage", "electricity", "out", 1): 1.0,
+            ("elec_storage", "electricity", "out", 2): 0.0,
         }
     )
-
-    # Expected results
-    expected_ramp_up_limit_results = {
-        ("steam_to_elec_converter", 1): True,
-        ("steam_to_elec_converter", 2): False,
-        ("steam_source", 1): True,
-        ("steam_source", 2): True,
-        ("elec_sink", 1): True,
-        ("elec_sink", 2): True,
+    m.level.set_values(
+        {
+            # steam: t0 expects 0.5+1=1.5 (set 0.0 -> fail); t1 expects prev+2-1; t2 expects prev+0
+            ("steam_storage", "steam", 0): 0.0,
+            ("steam_storage", "steam", 1): 1.0,
+            ("steam_storage", "steam", 2): 2.0,
+            ("elec_storage", "electricity", 0): 0.0,
+            ("elec_storage", "electricity", 1): 1.0,
+            ("elec_storage", "electricity", 2): 2.0,
+        }
+    )
+    # t0: level 0.0 != 0.5+1.0 -> fail. t1: 1.0 == 0.0+2-1=1.0 -> ok. t2: 2.0 == 1.0+0 -> fail.
+    expected = {
+        ("steam_storage", "steam", 0): False,
+        ("steam_storage", "steam", 1): True,
+        ("steam_storage", "steam", 2): False,
+        ("elec_storage", "electricity", 0): False,
+        ("elec_storage", "electricity", 1): True,
+        ("elec_storage", "electricity", 2): False,
     }
-
-    # Verify constraint
-    check_constraint(m, "ramp_up_limit", False, expected_ramp_up_limit_results)
+    check_constraint(m, "level_balance", True, expected)
 
 
 @pytest.mark.unit()
-def test_add_constraints_adds_ramp_down_limit_constraint(add_constraints_setup, check_constraint):
+def test_level_limit_constraint(add_constraints_setup, check_constraint):
     m = add_constraints_setup.model
+    # steam_storage capacity 1.0, elec_storage capacity 2.0.
+    m.level.set_values(
+        {
+            ("steam_storage", "steam", 0): 0.0,  # < 1 ok
+            ("steam_storage", "steam", 1): 1.0,  # = 1 ok
+            ("steam_storage", "steam", 2): 2.0,  # > 1 fail
+            ("elec_storage", "electricity", 0): 1.0,  # < 2 ok
+            ("elec_storage", "electricity", 1): 2.0,  # = 2 ok
+            ("elec_storage", "electricity", 2): 3.0,  # > 2 fail
+        }
+    )
+    expected = {
+        ("steam_storage", "steam", 0): True,
+        ("steam_storage", "steam", 1): True,
+        ("steam_storage", "steam", 2): False,
+        ("elec_storage", "electricity", 0): True,
+        ("elec_storage", "electricity", 1): True,
+        ("elec_storage", "electricity", 2): False,
+    }
+    check_constraint(m, "level_limit", False, expected)
 
-    # Set up required vars for input
-    # Recall that steam to elec converter ramp_limit = 0.5; max_capacity_profile = [1, 1, 1]
-    # steam_source and elec_sink use the default ramp_limit = 1.0 (no limit), so any flow
-    # within their own capacity trivially satisfies this constraint -- held flat here to
-    # isolate the converter's own ramp_limit = 0.4 as the only case that can fail.
+
+@pytest.mark.unit()
+def test_periodic_storage_constraint(add_constraints_setup, check_constraint):
+    m = add_constraints_setup.model
+    # Only steam_storage is periodic (elec_storage periodic=False -> no constraint key).
+    m.initial_level.set_values({("steam_storage", "steam"): 0.5, ("elec_storage", "electricity"): 0.4})
+    m.level.set_values(
+        {
+            ("steam_storage", "steam", 0): 0.0,
+            ("steam_storage", "steam", 1): 1.0,
+            ("steam_storage", "steam", 2): 0.0,  # final 0.0 != initial 0.5 -> fail
+            ("elec_storage", "electricity", 0): 1.0,
+            ("elec_storage", "electricity", 1): 2.0,
+            ("elec_storage", "electricity", 2): 2.0,  # not periodic -> skipped
+        }
+    )
+    expected = {("steam_storage", "steam"): False}
+    check_constraint(m, "periodic_storage", True, expected)
+
+
+@pytest.mark.unit()
+def test_ramp_up_limit_constraint(add_constraints_setup, check_constraint):
+    m = add_constraints_setup.model
+    # Ramp applies to non-storage bounded flows (storage excluded, unbounded elec-out
+    # skipped). Converter steam-in has ramp_limit 0.4 * nameplate 1.0 = 0.4; source and
+    # sink use default ramp_limit 1.0 (held flat so only the converter can fail).
     m.flow.set_values(
         {
-            ("steam_to_elec_converter", "steam", 0): 1.0,  # first t -> constraint skipped
-            ("steam_to_elec_converter", "steam", 1): 0.6,  # == max allowed ramp -> constr satisfied
-            ("steam_to_elec_converter", "steam", 2): 0.0,  # > max allowed ramp -> constr fails
-            ("steam_source", "steam", 0): 1.0,
-            ("steam_source", "steam", 1): 1.0,
-            ("steam_source", "steam", 2): 1.0,
-            ("elec_sink", "electricity", 0): 0.75,
-            ("elec_sink", "electricity", 1): 0.75,
-            ("elec_sink", "electricity", 2): 0.75,
+            ("steam_to_elec_converter", "steam", "in", 0): 0.0,
+            ("steam_to_elec_converter", "steam", "in", 1): 0.4,  # == 0.4 ok
+            ("steam_to_elec_converter", "steam", "in", 2): 1.0,  # 0.6 > 0.4 fail
+            ("steam_source", "steam", "out", 0): 1.0,
+            ("steam_source", "steam", "out", 1): 1.0,
+            ("steam_source", "steam", "out", 2): 1.0,
+            ("elec_sink", "electricity", "in", 0): 0.75,
+            ("elec_sink", "electricity", "in", 1): 0.75,
+            ("elec_sink", "electricity", "in", 2): 0.75,
         }
     )
-
-    # Expected results
-    expected_ramp_down_limit_results = {
-        ("steam_to_elec_converter", 1): True,
-        ("steam_to_elec_converter", 2): False,
-        ("steam_source", 1): True,
-        ("steam_source", 2): True,
-        ("elec_sink", 1): True,
-        ("elec_sink", 2): True,
+    expected = {
+        ("steam_to_elec_converter", "steam", "in", 1): True,
+        ("steam_to_elec_converter", "steam", "in", 2): False,
+        ("steam_source", "steam", "out", 1): True,
+        ("steam_source", "steam", "out", 2): True,
+        ("elec_sink", "electricity", "in", 1): True,
+        ("elec_sink", "electricity", "in", 2): True,
     }
-
-    # Verify constraint
-    check_constraint(m, "ramp_down_limit", False, expected_ramp_down_limit_results)
+    check_constraint(m, "ramp_up_limit", False, expected)
 
 
 @pytest.mark.unit()
-def test_add_constraints_adds_ramp_track_up_constraint(add_constraints_setup, check_constraint):
+def test_ramp_down_limit_constraint(add_constraints_setup, check_constraint):
     m = add_constraints_setup.model
-
-    # Set up required vars for input
     m.flow.set_values(
         {
-            ("steam_to_elec_converter", "steam", 0): 0.0,
-            ("steam_to_elec_converter", "steam", 1): 0.4,
-            ("steam_to_elec_converter", "steam", 2): 0.8,
+            ("steam_to_elec_converter", "steam", "in", 0): 1.0,
+            ("steam_to_elec_converter", "steam", "in", 1): 0.6,  # drop 0.4 == 0.4 ok
+            ("steam_to_elec_converter", "steam", "in", 2): 0.0,  # drop 0.6 > 0.4 fail
+            ("steam_source", "steam", "out", 0): 1.0,
+            ("steam_source", "steam", "out", 1): 1.0,
+            ("steam_source", "steam", "out", 2): 1.0,
+            ("elec_sink", "electricity", "in", 0): 0.75,
+            ("elec_sink", "electricity", "in", 1): 0.75,
+            ("elec_sink", "electricity", "in", 2): 0.75,
         }
     )
-
-    m.ramp_up.set_values(
-        {
-            ("steam_to_elec_converter", 0): 0.0,  # first t -> constraint skipped
-            ("steam_to_elec_converter", 1): 0.4,  # == flow difference -> constr satisfied
-            ("steam_to_elec_converter", 2): 0.3,  # < flow difference -> constr fails
-        }
-    )
-
-    # Expected results
-    expected_ramp_track_up_results = {
-        ("steam_to_elec_converter", 1): True,
-        ("steam_to_elec_converter", 2): False,
+    expected = {
+        ("steam_to_elec_converter", "steam", "in", 1): True,
+        ("steam_to_elec_converter", "steam", "in", 2): False,
+        ("steam_source", "steam", "out", 1): True,
+        ("steam_source", "steam", "out", 2): True,
+        ("elec_sink", "electricity", "in", 1): True,
+        ("elec_sink", "electricity", "in", 2): True,
     }
-
-    # Verify constraint
-    check_constraint(m, "ramp_track_up", False, expected_ramp_track_up_results)
+    check_constraint(m, "ramp_down_limit", False, expected)
 
 
 @pytest.mark.unit()
-def test_add_constraints_adds_ramp_track_down_constraint(add_constraints_setup, check_constraint):
+def test_ramp_track_up_constraint(add_constraints_setup, check_constraint):
     m = add_constraints_setup.model
-
-    # Set up required vars for input
-    m.flow.set_values(
-        {
-            ("steam_to_elec_converter", "steam", 0): 0.8,
-            ("steam_to_elec_converter", "steam", 1): 0.4,
-            ("steam_to_elec_converter", "steam", 2): 0.0,
-        }
-    )
-
-    m.ramp_down.set_values(
-        {
-            ("steam_to_elec_converter", 0): 1.0,  # first t -> constraint skipped
-            ("steam_to_elec_converter", 1): 0.4,  # ramp == flow difference -> constr satisfied
-            ("steam_to_elec_converter", 2): 0.3,  # ramp < flow difference -> constr fails
-        }
-    )
-
-    # Expected results
-    expected_ramp_track_up_results = {
-        ("steam_to_elec_converter", 1): True,
-        ("steam_to_elec_converter", 2): False,
-    }
-
-    # Verify constraint
-    check_constraint(m, "ramp_track_down", False, expected_ramp_track_up_results)
+    key = ("steam_to_elec_converter", "steam", "in")
+    m.flow.set_values({(*key, 0): 0.0, (*key, 1): 0.4, (*key, 2): 0.8})
+    m.ramp_up.set_values({(*key, 0): 0.0, (*key, 1): 0.4, (*key, 2): 0.3})
+    expected = {(*key, 1): True, (*key, 2): False}
+    check_constraint(m, "ramp_track_up", False, expected)
 
 
 @pytest.mark.unit()
-def test_add_constraints_adds_ramp_bin_up_constraint(add_constraints_setup, check_constraint):
+def test_ramp_track_down_constraint(add_constraints_setup, check_constraint):
     m = add_constraints_setup.model
-
-    # Set up required vars for input
-    m.ramp_up.set_values(
-        {
-            ("steam_to_elec_converter", 0): 0.2,
-            ("steam_to_elec_converter", 1): 0.2,
-            ("steam_to_elec_converter", 2): 0.2,
-        }
-    )
-
-    m.ramp_up_bin.set_values(
-        {
-            ("steam_to_elec_converter", 0): 0,  # first t -> constraint skipped
-            ("steam_to_elec_converter", 1): 1,  # ramping and binary = 1 -> constr satisfied
-            ("steam_to_elec_converter", 2): 0,  # ramping and binary = 0 -> constr fails
-        }
-    )
-
-    # Expected results
-    expected_ramp_up_bin_results = {
-        ("steam_to_elec_converter", 1): True,
-        ("steam_to_elec_converter", 2): False,
-    }
-
-    # Verify constraint
-    check_constraint(m, "ramp_bin_up", False, expected_ramp_up_bin_results)
+    key = ("steam_to_elec_converter", "steam", "in")
+    m.flow.set_values({(*key, 0): 0.8, (*key, 1): 0.4, (*key, 2): 0.0})
+    m.ramp_down.set_values({(*key, 0): 1.0, (*key, 1): 0.4, (*key, 2): 0.3})
+    expected = {(*key, 1): True, (*key, 2): False}
+    check_constraint(m, "ramp_track_down", False, expected)
 
 
 @pytest.mark.unit()
-def test_add_constraints_adds_ramp_bin_down_constraint(add_constraints_setup, check_constraint):
+def test_ramp_bin_up_constraint(add_constraints_setup, check_constraint):
     m = add_constraints_setup.model
-
-    # Set up required vars for input
-    m.ramp_down.set_values(
-        {
-            ("steam_to_elec_converter", 0): 0.2,
-            ("steam_to_elec_converter", 1): 0.2,
-            ("steam_to_elec_converter", 2): 0.2,
-        }
-    )
-
-    m.ramp_down_bin.set_values(
-        {
-            ("steam_to_elec_converter", 0): 0,  # first t -> constraint skipped
-            ("steam_to_elec_converter", 1): 1,  # ramping and binary = 1 -> constr satisfied
-            ("steam_to_elec_converter", 2): 0,  # ramping and binary = 0 -> constr fails
-        }
-    )
-
-    # Expected results
-    expected_ramp_down_bin_results = {
-        ("steam_to_elec_converter", 1): True,
-        ("steam_to_elec_converter", 2): False,
-    }
-
-    # Verify constraint
-    check_constraint(m, "ramp_bin_down", False, expected_ramp_down_bin_results)
+    key = ("steam_to_elec_converter", "steam", "in")
+    m.ramp_up.set_values({(*key, 0): 0.2, (*key, 1): 0.2, (*key, 2): 0.2})
+    m.ramp_up_bin.set_values({(*key, 0): 0, (*key, 1): 1, (*key, 2): 0})
+    expected = {(*key, 1): True, (*key, 2): False}
+    check_constraint(m, "ramp_bin_up", False, expected)
 
 
 @pytest.mark.unit()
-def test_add_constraints_adds_state_selection_constraint(add_constraints_setup, check_constraint):
+def test_ramp_bin_down_constraint(add_constraints_setup, check_constraint):
     m = add_constraints_setup.model
-
-    # Set up required vars for input
-    m.ramp_up_bin.set_values(
-        {
-            ("steam_to_elec_converter", 0): 0,
-            ("steam_to_elec_converter", 1): 1,
-            ("steam_to_elec_converter", 2): 0,
-        }
-    )
-    m.ramp_down_bin.set_values(
-        {
-            ("steam_to_elec_converter", 0): 0,
-            ("steam_to_elec_converter", 1): 0,
-            ("steam_to_elec_converter", 2): 1,
-        }
-    )
-    m.steady_bin.set_values(
-        {
-            ("steam_to_elec_converter", 0): 0,
-            ("steam_to_elec_converter", 1): 0,
-            ("steam_to_elec_converter", 2): 1,
-        }
-    )
-
-    # Expected results
-    expected_state_selection_results = {
-        ("steam_to_elec_converter", 0): False,  # zero of the bins are true -> constr fails
-        ("steam_to_elec_converter", 1): True,  # one of the bins is true -> constr succeeds
-        ("steam_to_elec_converter", 2): False,  # two of the bins are true -> constr fails
-    }
-
-    # Verify constraint
-    check_constraint(m, "state_selection", True, expected_state_selection_results)
+    key = ("steam_to_elec_converter", "steam", "in")
+    m.ramp_down.set_values({(*key, 0): 0.2, (*key, 1): 0.2, (*key, 2): 0.2})
+    m.ramp_down_bin.set_values({(*key, 0): 0, (*key, 1): 1, (*key, 2): 0})
+    expected = {(*key, 1): True, (*key, 2): False}
+    check_constraint(m, "ramp_bin_down", False, expected)
 
 
 @pytest.mark.unit()
-def test_add_constraints_adds_steady_state_upper_constraint(
-    add_constraints_setup, check_constraint
-):
+def test_state_selection_constraint(add_constraints_setup, check_constraint):
     m = add_constraints_setup.model
-
-    # Set up required vars for input
-    m.steady_bin.set_values(
-        {
-            ("steam_to_elec_converter", 0): 1,
-            ("steam_to_elec_converter", 1): 1,
-            ("steam_to_elec_converter", 2): 1,
-        }
-    )
-
-    m.ramp_up.set_values(
-        {
-            ("steam_to_elec_converter", 0): 0.0,  # first t -> constraint skipped
-            ("steam_to_elec_converter", 1): 0.0,  # not ramping up; steady bin = 1 -> satisfied
-            ("steam_to_elec_converter", 2): 0.2,  # ramping up; steady bin = 1 -> constr fails
-        }
-    )
-
-    # Expected results
-    expected_steady_state_upper_results = {
-        ("steam_to_elec_converter", 1): True,
-        ("steam_to_elec_converter", 2): False,
+    key = ("steam_to_elec_converter", "steam", "in")
+    m.ramp_up_bin.set_values({(*key, 0): 0, (*key, 1): 1, (*key, 2): 0})
+    m.ramp_down_bin.set_values({(*key, 0): 0, (*key, 1): 0, (*key, 2): 1})
+    m.steady_bin.set_values({(*key, 0): 0, (*key, 1): 0, (*key, 2): 1})
+    expected = {
+        (*key, 0): False,  # 0 bins set -> fail
+        (*key, 1): True,  # 1 bin set -> ok
+        (*key, 2): False,  # 2 bins set -> fail
     }
-
-    # Verify constraint
-    check_constraint(m, "steady_state_upper", False, expected_steady_state_upper_results)
+    check_constraint(m, "state_selection", True, expected)
 
 
 @pytest.mark.unit()
-def test_add_constraints_adds_steady_state_lower_constraint(
-    add_constraints_setup, check_constraint
-):
+def test_steady_state_upper_constraint(add_constraints_setup, check_constraint):
     m = add_constraints_setup.model
-
-    # Set up required vars for input
-    m.steady_bin.set_values(
-        {
-            ("steam_to_elec_converter", 0): 1,
-            ("steam_to_elec_converter", 1): 1,
-            ("steam_to_elec_converter", 2): 1,
-        }
-    )
-
-    m.ramp_down.set_values(
-        {
-            ("steam_to_elec_converter", 0): 0.0,  # first t -> constraint skipped
-            ("steam_to_elec_converter", 1): 0.0,  # not ramping; steady bin = 1 -> satisfied
-            ("steam_to_elec_converter", 2): -0.2,  # ramping; steady bin = 1 -> constr fails
-        }
-    )
-
-    # Expected results
-    expected_steady_state_lower_results = {
-        ("steam_to_elec_converter", 1): True,
-        ("steam_to_elec_converter", 2): False,
-    }
-
-    # Verify constraint
-    check_constraint(m, "steady_state_lower", False, expected_steady_state_lower_results)
+    key = ("steam_to_elec_converter", "steam", "in")
+    m.steady_bin.set_values({(*key, 0): 1, (*key, 1): 1, (*key, 2): 1})
+    m.ramp_up.set_values({(*key, 0): 0.0, (*key, 1): 0.0, (*key, 2): 0.2})
+    expected = {(*key, 1): True, (*key, 2): False}
+    check_constraint(m, "steady_state_upper", False, expected)
 
 
 @pytest.mark.unit()
-def test_add_constraints_adds_ramp_freq_window_constraint(add_constraints_setup, check_constraint):
+def test_steady_state_lower_constraint(add_constraints_setup, check_constraint):
     m = add_constraints_setup.model
+    key = ("steam_to_elec_converter", "steam", "in")
+    m.steady_bin.set_values({(*key, 0): 1, (*key, 1): 1, (*key, 2): 1})
+    m.ramp_down.set_values({(*key, 0): 0.0, (*key, 1): 0.0, (*key, 2): -0.2})
+    expected = {(*key, 1): True, (*key, 2): False}
+    check_constraint(m, "steady_state_lower", False, expected)
 
-    # Set up required vars for input
-    m.ramp_up_bin.set_values(
-        {
-            ("steam_to_elec_converter", 0): 0,
-            ("steam_to_elec_converter", 1): 1,  # first ramp event in window -> cosntr satisfied
-            ("steam_to_elec_converter", 2): 0,
-        }
-    )
 
-    m.ramp_down_bin.set_values(
-        {
-            ("steam_to_elec_converter", 0): 0,
-            ("steam_to_elec_converter", 1): 0,
-            ("steam_to_elec_converter", 2): 1,  # second ramp event in window -> constr fails
-        }
-    )
-
-    # Expected results
-    expected_ramp_freq_window_results = {
-        ("steam_to_elec_converter", 1): True,
-        ("steam_to_elec_converter", 2): False,
-    }
-
-    # Verify constraint
-    check_constraint(m, "ramp_freq_window", False, expected_ramp_freq_window_results)
+@pytest.mark.unit()
+def test_ramp_freq_window_constraint(add_constraints_setup, check_constraint):
+    m = add_constraints_setup.model
+    key = ("steam_to_elec_converter", "steam", "in")
+    m.ramp_up_bin.set_values({(*key, 0): 0, (*key, 1): 1, (*key, 2): 0})
+    m.ramp_down_bin.set_values({(*key, 0): 0, (*key, 1): 0, (*key, 2): 1})
+    expected = {(*key, 1): True, (*key, 2): False}  # second event in window -> fail
+    check_constraint(m, "ramp_freq_window", False, expected)
 
 
 @pytest.mark.unit()
 def test_add_objective(add_constraints_setup):
-    # Call the method under test
     add_constraints_setup._add_objective()
-
     obj = add_constraints_setup.model.objective
-
-    # Just check that the maximizing objective was added and that it has a rule (hard to do much more here)
     assert isinstance(obj, pyo.Objective)
     assert obj.rule is not None
     assert not obj.is_minimizing()
@@ -974,155 +598,175 @@ def test_add_objective(add_constraints_setup):
 
 @pytest.mark.unit()
 def test_build(create_example_system):
-    # Set up the builder
-    builder_cls = BUILDER_REGISTRY["price_taker"]
-    builder = builder_cls(create_example_system)
-
-    # Call the method under test
+    builder = BUILDER_REGISTRY["price_taker"](create_example_system)
     returned = builder.build()
 
-    # Check that model and system were added
     assert isinstance(builder.model, pyo.ConcreteModel)
     assert builder.model.system is create_example_system
 
-    # Check that sets were added
-    expected_set_names = ["STORAGE", "NON_STORAGE", "R", "T"]
+    for set_name in ["FLOW", "LEVEL", "RAMP_FLOW", "R", "T"]:
+        assert isinstance(getattr(builder.model, set_name, None), pyo.Set)
 
-    for set_name in expected_set_names:
-        pyo_set = getattr(builder.model, set_name, None)
-        assert pyo_set is not None
-        assert isinstance(pyo_set, pyo.Set)
+    for var_name in ["flow", "level", "initial_level"]:
+        assert isinstance(getattr(builder.model, var_name, None), pyo.Var)
 
-    # Check that vars were added
-    expected_var_names = ["flow", "soc", "charge", "discharge"]
+    assert isinstance(getattr(builder.model, "transfer", None), pyo.Block)
 
-    for var_name in expected_var_names:
-        pyo_var = getattr(builder.model, var_name, None)
-        assert pyo_var is not None
-        assert isinstance(pyo_var, pyo.Var)
-
-    # Check that transfer block was added
-    pyo_transfer = getattr(builder.model, "transfer", None)
-    assert pyo_transfer is not None
-    assert isinstance(pyo_transfer, pyo.Block)
-
-    # Check that constraints were added
-    expected_constr_names = [
+    for constr_name in [
         "capacity",
         "minimum",
         "resource_balance",
-        "storage_balance",
-        "charge_limit",
-        "discharge_limit",
-        "soc_limit",
-    ]
+        "level_balance",
+        "level_limit",
+        "level_minimum",
+        "initial_storage",
+        "periodic_storage",
+    ]:
+        assert isinstance(getattr(builder.model, constr_name, None), pyo.Constraint)
 
-    for constr_name in expected_constr_names:
-        pyo_constr = getattr(builder.model, constr_name, None)
-        assert pyo_constr is not None
-        assert isinstance(pyo_constr, pyo.Constraint)
-
-    # Check that objective was added
-    pyo_obj = getattr(builder.model, "objective", None)
-    assert pyo_obj is not None
-    assert isinstance(pyo_obj, pyo.Objective)
-
-    # Check return value
+    assert isinstance(getattr(builder.model, "objective", None), pyo.Objective)
     assert returned is builder
 
 
 @pytest.mark.unit()
 def test_extract_results(create_example_system):
-    # Finish setup of builder
-    builder_cls = BUILDER_REGISTRY["price_taker"]
-    builder = builder_cls(create_example_system)
+    builder = BUILDER_REGISTRY["price_taker"](create_example_system)
     builder.build()
-
     m = builder.model
 
-    # Set up example of a solved model
-
-    # Set up flow
+    # Set every flow and level so extract_results can read them all.
     m.flow.set_values(
         {
-            ("elec_sink", "electricity", 0): 0.9,
-            ("elec_sink", "electricity", 1): 0.5,
-            ("elec_sink", "electricity", 2): 0.5,
-            ("elec_sink", "steam", 0): None,
-            ("elec_sink", "steam", 1): None,
-            ("elec_sink", "steam", 2): None,
-            ("steam_source", "electricity", 0): None,
-            ("steam_source", "electricity", 1): None,
-            ("steam_source", "electricity", 2): None,
-            ("steam_source", "steam", 0): 0.5,
-            ("steam_source", "steam", 1): 1.0,
-            ("steam_source", "steam", 2): 1.5,
-            ("steam_to_elec_converter", "electricity", 0): 0.5,
-            ("steam_to_elec_converter", "electricity", 1): 0.5,
-            ("steam_to_elec_converter", "electricity", 2): 0.5,
-            ("steam_to_elec_converter", "steam", 0): 1.0,
-            ("steam_to_elec_converter", "steam", 1): 1.0,
-            ("steam_to_elec_converter", "steam", 2): 1.0,
+            ("steam_source", "steam", "out", 0): 0.5,
+            ("steam_source", "steam", "out", 1): 1.0,
+            ("steam_source", "steam", "out", 2): 1.5,
+            ("steam_to_elec_converter", "steam", "in", 0): 1.0,
+            ("steam_to_elec_converter", "steam", "in", 1): 1.0,
+            ("steam_to_elec_converter", "steam", "in", 2): 1.0,
+            ("steam_to_elec_converter", "electricity", "out", 0): 0.5,
+            ("steam_to_elec_converter", "electricity", "out", 1): 0.5,
+            ("steam_to_elec_converter", "electricity", "out", 2): 0.5,
+            ("elec_sink", "electricity", "in", 0): 0.9,
+            ("elec_sink", "electricity", "in", 1): 0.5,
+            ("elec_sink", "electricity", "in", 2): 0.5,
+            ("steam_storage", "steam", "in", 0): 0.0,
+            ("steam_storage", "steam", "in", 1): 0.0,
+            ("steam_storage", "steam", "in", 2): 0.5,
+            ("steam_storage", "steam", "out", 0): 0.5,
+            ("steam_storage", "steam", "out", 1): 0.0,
+            ("steam_storage", "steam", "out", 2): 0.0,
+            ("elec_storage", "electricity", "in", 0): 0.0,
+            ("elec_storage", "electricity", "in", 1): 0.0,
+            ("elec_storage", "electricity", "in", 2): 0.0,
+            ("elec_storage", "electricity", "out", 0): 0.4,
+            ("elec_storage", "electricity", "out", 1): 0.0,
+            ("elec_storage", "electricity", "out", 2): 0.0,
         }
     )
-
-    # Set up charge and discharge
-    m.charge.set_values(
+    m.level.set_values(
         {
-            ("elec_storage", 0): 0.0,
-            ("elec_storage", 1): 0.0,
-            ("elec_storage", 2): 0.0,
-            ("steam_storage", 0): 0.0,
-            ("steam_storage", 1): 0.0,
-            ("steam_storage", 2): 0.5,
+            ("steam_storage", "steam", 0): 0.0,
+            ("steam_storage", "steam", 1): 0.0,
+            ("steam_storage", "steam", 2): 0.5,
+            ("elec_storage", "electricity", 0): 0.0,
+            ("elec_storage", "electricity", 1): 0.0,
+            ("elec_storage", "electricity", 2): 0.0,
         }
     )
-
-    # Set up charge, discharge, and soc
-    m.discharge.set_values(
-        {
-            ("elec_storage", 0): 0.4,
-            ("elec_storage", 1): 0.0,
-            ("elec_storage", 2): 0.0,
-            ("steam_storage", 0): 0.5,
-            ("steam_storage", 1): 0.0,
-            ("steam_storage", 2): 0.0,
-        }
-    )
-
-    m.soc.set_values(
-        {
-            ("elec_storage", 0): 0.0,
-            ("elec_storage", 1): 0.0,
-            ("elec_storage", 2): 0.0,
-            ("steam_storage", 0): 0.0,
-            ("steam_storage", 1): 0.0,
-            ("steam_storage", 2): 0.5,
-        }
-    )
-
     m.objective.set_value(1.3)
 
-    # Call the method under test
-    actual_data = builder.extract_results()
+    actual = builder.extract_results()
 
-    # Expected result
-
-    expected_data = pd.DataFrame(
+    expected = pd.DataFrame(
         {
             "steam_source_steam_produces": [0.5, 1.0, 1.5],
-            "steam_to_elec_converter_electricity_produces": [0.5, 0.5, 0.5],
             "steam_to_elec_converter_steam_consumes": [-1.0, -1.0, -1.0],
+            "steam_to_elec_converter_electricity_produces": [0.5, 0.5, 0.5],
             "elec_sink_electricity_consumes": [-0.9, -0.5, -0.5],
-            "steam_storage_SOC": [0.0, 0.0, 0.5],
-            "steam_storage_charge": [0.0, 0.0, 0.5],
-            "steam_storage_discharge": [0.5, 0.0, 0.0],
-            "elec_storage_SOC": [0.0, 0.0, 0.0],
-            "elec_storage_charge": [-0.0, 0.0, 0.0],
-            "elec_storage_discharge": [0.4, 0.0, 0.0],
+            "steam_storage_steam_consumes": [-0.0, -0.0, -0.5],
+            "steam_storage_steam_produces": [0.5, 0.0, 0.0],
+            "elec_storage_electricity_consumes": [-0.0, -0.0, -0.0],
+            "elec_storage_electricity_produces": [0.4, 0.0, 0.0],
+            "steam_storage_steam_level": [0.0, 0.0, 0.5],
+            "elec_storage_electricity_level": [0.0, 0.0, 0.0],
             "net_cashflow": [1.8, -0.5, 0.0],
             "objective": [1.3, 1.3, 1.3],
         }
     )
+    pd.testing.assert_frame_equal(actual, expected, check_like=True)
 
-    pd.testing.assert_frame_equal(actual_data, expected_data, check_like=True)
+
+# ===========================================================================
+# Cashflow driver resolution (get_cashflow_dispatch_value / _resolve_driver)
+# ===========================================================================
+@pytest.mark.unit()
+def test_driver_none_single_flow_uses_that_flow():
+    # A source has exactly one flow, so driver=None resolves to it unambiguously.
+    e = dc.Resource("e")
+    src = dc.source(
+        name="src",
+        resource=e,
+        flow=dc.Port(capacity=5.0),
+        cashflows=[dc.Revenue(name="sales")],  # driver=None
+    )
+    m = dc.System([src, dc.sink(name="snk", resource=e, flow=dc.Port(profile=[1.0]))], [e], [0]).build(
+        "price_taker"
+    ).model
+    var = get_cashflow_dispatch_value(m, src, src.cashflows[0], 0)
+    assert var is m.flow[("src", "e", "out"), 0]
+
+
+@pytest.mark.unit()
+def test_driver_none_multiple_flows_raises():
+    # A storage has two flows (charge + discharge), so driver=None is ambiguous ->
+    # raise, naming the available flows (the anti-footgun replacing driver_var's
+    # silent default). The objective rule invokes the resolver during build(), so
+    # the ambiguity surfaces there.
+    e = dc.Resource("e")
+    stor = dc.storage(
+        name="batt",
+        resource=e,
+        reservoir=dc.Reservoir(capacity=4.0),
+        cashflows=[dc.Revenue(name="sales")],  # driver=None, but 2 flows
+    )
+    sys = dc.System(
+        [dc.source(name="src", resource=e, flow=dc.Port(capacity=5.0)), stor], [e], [0]
+    )
+    with pytest.raises(ValueError, match="has 2 flows; set driver="):
+        sys.build("price_taker")
+
+
+@pytest.mark.unit()
+@pytest.mark.parametrize("side", ["in", "out"])
+def test_driver_explicit_flow_side_resolves_to_flow_var(side):
+    # An explicit (side, resource) picks the storage's charge ("in") or discharge
+    # ("out") flow directly.
+    e = dc.Resource("e")
+    stor = dc.storage(
+        name="batt",
+        resource=e,
+        reservoir=dc.Reservoir(capacity=4.0),
+        cashflows=[dc.Cost(name="wear", driver=(side, e))],
+    )
+    m = dc.System(
+        [dc.source(name="src", resource=e, flow=dc.Port(capacity=5.0)), stor], [e], [0]
+    ).build("price_taker").model
+    var = get_cashflow_dispatch_value(m, stor, stor.cashflows[0], 0)
+    assert var is m.flow[("batt", "e", side), 0]
+
+
+@pytest.mark.unit()
+def test_driver_level_resolves_to_level_var():
+    # driver=("level", resource) prices the stored level rather than a flow.
+    e = dc.Resource("e")
+    stor = dc.storage(
+        name="batt",
+        resource=e,
+        reservoir=dc.Reservoir(capacity=4.0),
+        cashflows=[dc.Cost(name="holding", driver=("level", e))],
+    )
+    m = dc.System(
+        [dc.source(name="src", resource=e, flow=dc.Port(capacity=5.0)), stor], [e], [0]
+    ).build("price_taker").model
+    var = get_cashflow_dispatch_value(m, stor, stor.cashflows[0], 0)
+    assert var is m.level[("batt", "e"), 0]
