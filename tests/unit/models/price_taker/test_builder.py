@@ -2,14 +2,13 @@
 # ALL RIGHTS RESERVED
 """ """
 
-from itertools import product
-
 import pandas as pd
 import pyomo.environ as pyo
 import pytest
 
 import dove.core as dc
 from dove.models import BUILDER_REGISTRY
+from dove.models.price_taker.rulelib import get_cashflow_dispatch_value
 
 # Flow keys are (component, port_key, direction); level keys are (component, reservoir_key).
 # Pyomo flattens m.flow[(c,p,d), t] -> (c, p, d, t) and m.level[(c,r), t] -> (c, r, t).
@@ -695,3 +694,79 @@ def test_extract_results(create_example_system):
         }
     )
     pd.testing.assert_frame_equal(actual, expected, check_like=True)
+
+
+# ===========================================================================
+# Cashflow driver resolution (get_cashflow_dispatch_value / _resolve_driver)
+# ===========================================================================
+@pytest.mark.unit()
+def test_driver_none_single_flow_uses_that_flow():
+    # A source has exactly one flow, so driver=None resolves to it unambiguously.
+    e = dc.Resource("e")
+    src = dc.source(
+        name="src",
+        resource=e,
+        flow=dc.Port(capacity=5.0),
+        cashflows=[dc.Revenue(name="sales")],  # driver=None
+    )
+    m = dc.System([src, dc.sink(name="snk", resource=e, flow=dc.Port(profile=[1.0]))], [e], [0]).build(
+        "price_taker"
+    ).model
+    var = get_cashflow_dispatch_value(m, src, src.cashflows[0], 0)
+    assert var is m.flow[("src", "e", "out"), 0]
+
+
+@pytest.mark.unit()
+def test_driver_none_multiple_flows_raises():
+    # A storage has two flows (charge + discharge), so driver=None is ambiguous ->
+    # raise, naming the available flows (the anti-footgun replacing driver_var's
+    # silent default). The objective rule invokes the resolver during build(), so
+    # the ambiguity surfaces there.
+    e = dc.Resource("e")
+    stor = dc.storage(
+        name="batt",
+        resource=e,
+        reservoir=dc.Reservoir(capacity=4.0),
+        cashflows=[dc.Revenue(name="sales")],  # driver=None, but 2 flows
+    )
+    sys = dc.System(
+        [dc.source(name="src", resource=e, flow=dc.Port(capacity=5.0)), stor], [e], [0]
+    )
+    with pytest.raises(ValueError, match="has 2 flows; set driver="):
+        sys.build("price_taker")
+
+
+@pytest.mark.unit()
+@pytest.mark.parametrize("side", ["in", "out"])
+def test_driver_explicit_flow_side_resolves_to_flow_var(side):
+    # An explicit (side, resource) picks the storage's charge ("in") or discharge
+    # ("out") flow directly.
+    e = dc.Resource("e")
+    stor = dc.storage(
+        name="batt",
+        resource=e,
+        reservoir=dc.Reservoir(capacity=4.0),
+        cashflows=[dc.Cost(name="wear", driver=(side, e))],
+    )
+    m = dc.System(
+        [dc.source(name="src", resource=e, flow=dc.Port(capacity=5.0)), stor], [e], [0]
+    ).build("price_taker").model
+    var = get_cashflow_dispatch_value(m, stor, stor.cashflows[0], 0)
+    assert var is m.flow[("batt", "e", side), 0]
+
+
+@pytest.mark.unit()
+def test_driver_level_resolves_to_level_var():
+    # driver=("level", resource) prices the stored level rather than a flow.
+    e = dc.Resource("e")
+    stor = dc.storage(
+        name="batt",
+        resource=e,
+        reservoir=dc.Reservoir(capacity=4.0),
+        cashflows=[dc.Cost(name="holding", driver=("level", e))],
+    )
+    m = dc.System(
+        [dc.source(name="src", resource=e, flow=dc.Port(capacity=5.0)), stor], [e], [0]
+    ).build("price_taker").model
+    var = get_cashflow_dispatch_value(m, stor, stor.cashflows[0], 0)
+    assert var is m.level[("batt", "e"), 0]

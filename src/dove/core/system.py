@@ -265,3 +265,8 @@ class System:
 
         built_model.solve(**kw)
         return built_model.extract_results()
+
+
+__all__ = [
+    "System",
+]
