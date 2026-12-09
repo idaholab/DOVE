@@ -260,10 +260,7 @@ class PriceTakerBuilder(BaseModelBuilder):
         m.initial_storage = pyo.Constraint(m.LEVEL, rule=prl.initial_storage_rule)
         m.periodic_storage = pyo.Constraint(m.LEVEL, rule=prl.periodic_storage_rule)
 
-        # Ramp rate limits, per flow. Scoped to flows on components with no
-        # reservoir, reproducing today's exclusion of storage from ramp rules (PARITY: a
-        # uniform ramp_limit=1.0 default would otherwise emit storage ramp rows
-        # absent from the baseline -- see rulelib _ramps_apply).
+        # Ramp rate limits, per flow. Scoped to flows on components with no reservoir.
         m.ramp_up_limit = pyo.Constraint(m.FLOW, m.T, rule=prl.ramp_up_rule)
         m.ramp_down_limit = pyo.Constraint(m.FLOW, m.T, rule=prl.ramp_down_rule)
 

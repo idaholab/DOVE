@@ -351,7 +351,7 @@ class Reservoir(Subcomponent):
 
         level[t] == level[t-1] + inflow*sqrt(rte) - outflow/sqrt(rte)
 
-    which preserves bit-for-bit parity with DOVE's SOC recurrence.
+    so losses are split evenly across charge and discharge.
 
     Attributes
     ----------

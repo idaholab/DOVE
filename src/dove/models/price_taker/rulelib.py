@@ -77,14 +77,10 @@ def _ramps_apply(m: pyo.ConcreteModel, cname: str) -> bool:
     """
     Report whether ramp-rate rules apply to flows on this component.
 
-    PARITY: today storage is structurally excluded from ramp rules (they are
-    registered over NON_STORAGE). With a uniform ``Port.ramp_limit`` default of
-    1.0, every flow -- including a storage charge/discharge port -- would emit a
-    loose ramp row. The baseline model has no such storage rows, so ramp rules
-    are scoped to flows on components with no reservoir. This reintroduces a small
-    storage special-case the port ontology would otherwise remove; it is kept
-    deliberately to hold bit-for-bit parity and is a candidate to revisit once
-    the ramp default itself is reconsidered.
+    Ramp rules are scoped to flows on components with no reservoir, so a
+    storage charge/discharge port is never ramp-limited. Charge and discharge
+    rates are already bounded by the port capacities; a future release may
+    choose to ramp-limit them as well.
 
     Parameters
     ----------
