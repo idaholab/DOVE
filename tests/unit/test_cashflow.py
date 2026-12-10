@@ -2,6 +2,7 @@
 # ALL RIGHTS RESERVED
 """Unit tests for CashFlow (Cost/Revenue): defaults, evaluate, and the driver field."""
 
+import numpy as np
 import pytest
 
 from dove.core import Cost, Resource, Revenue
@@ -53,3 +54,32 @@ def test_driver_rejects_bad_side():
     res = Resource(name="e")
     with pytest.raises(ValueError, match="driver side 'sideways' is not one of"):
         Revenue(name="cf", driver=("sideways", res))
+
+
+@pytest.mark.unit()
+def test_price_profile_recoerced_on_reassignment():
+    # Regression (PR #60 review, found while addressing the subcomponents cache bug):
+    # price_profile must re-coerce to an array on reassignment too, not just at
+    # construction. Previously it was coerced once in __post_init__, so a later
+    # ``cf.price_profile = [...]`` left a raw list behind.
+    cf = Revenue(name="cf", price_profile=[1.0, 2.0])
+    assert isinstance(cf.price_profile, np.ndarray)
+
+    cf.price_profile = [9.0, 8.0]
+    assert isinstance(cf.price_profile, np.ndarray)
+    assert cf.price_profile.tolist() == [9.0, 8.0]
+    assert cf.evaluate(1, 1.0) == 8.0  # sign(+1) * alpha(1) * (1/1)**1 * price[1]
+
+
+@pytest.mark.unit()
+def test_driver_revalidated_on_reassignment():
+    # Regression (PR #60 review): the driver side must be re-validated on reassignment,
+    # not only at construction, so an invalid side cannot be slipped in afterward.
+    res = Resource(name="e")
+    cf = Revenue(name="cf", driver=("out", res))
+
+    cf.driver = ("in", res)  # valid reassignment still works
+    assert cf.driver == ("in", res)
+
+    with pytest.raises(ValueError, match="driver side 'sideways' is not one of"):
+        cf.driver = ("sideways", res)

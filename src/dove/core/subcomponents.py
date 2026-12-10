@@ -33,8 +33,8 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
-from dataclasses import dataclass, field
-from typing import Literal, TypeAlias
+from dataclasses import dataclass
+from typing import ClassVar, Literal, TypeAlias
 
 import numpy as np
 from numpy.typing import NDArray
@@ -129,18 +129,49 @@ class Subcomponent:
     profile: TimeDependent | None = None
     min_profile: TimeDependent | None = None
 
-    # Series fields, coerced to arrays in __post_init__ (the public fields above
-    # accept scalar/sequence input; these hold the normalized arrays).
-    _capacity_factor: NDArray[np.float64] | None = field(init=False, repr=False, default=None)
-    _min_capacity_factor: NDArray[np.float64] | None = field(init=False, repr=False, default=None)
-    _profile: NDArray[np.float64] | None = field(init=False, repr=False, default=None)
-    _min_profile: NDArray[np.float64] | None = field(init=False, repr=False, default=None)
+    # Why each envelope field exists twice -- a public and a ``_``-prefixed version:
+    # the two hold the SAME data in two shapes, for two jobs.
+    #   - The public field (``capacity_factor``) is the INPUT shape: what the user writes,
+    #     and they may be loose about it -- a scalar (0.5), a list, or an array are all fine.
+    #   - The private field (``_capacity_factor``) is the WORKING shape: that input coerced
+    #     once to a standardized 1-D array (or None). Every reader that does the actual math
+    #     (capacity_at_timestep, nameplate, validators, builder -- ~20 sites, some per
+    #     timestep) reads this, so none of them has to re-ask "scalar, list, or array?".
+    # (Think form-field-text vs. parsed-value.) We keep both rather than collapsing to one
+    # coerced field because a dataclass compares fields with ``==``, and an ndarray-valued
+    # field breaks the generated __eq__ ("truth value of an array is ambiguous"); the plain
+    # public value keeps equality working.
+    #
+    # Each public field keeps its coerced array cached under its leading-underscore name
+    # (``capacity_factor`` -> ``_capacity_factor``, etc.). ``__setattr__`` keeps each cache
+    # in sync on every assignment, so a public field reassigned AFTER construction (e.g.
+    # ``port.capacity_factor = [...]``) cannot leave a stale array behind.
+    #
+    # These caches are declared ClassVar (default None) so the dataclass does NOT treat
+    # them as fields -- if it did, __init__ would assign their None default AFTER
+    # __setattr__ had already cached the coerced array, clobbering it; and they would also
+    # leak into the generated __repr__/__eq__ (ndarray __eq__ even breaks dataclass
+    # equality). __setattr__ instead sets a per-instance attribute that shadows the
+    # class-level None. The set of these ClassVars is the single source of truth for which
+    # fields __setattr__ coerces: a public field is a "series field" iff a ``_<name>``
+    # cache slot exists.
+    _capacity_factor: ClassVar[NDArray[np.float64] | None] = None
+    _min_capacity_factor: ClassVar[NDArray[np.float64] | None] = None
+    _profile: ClassVar[NDArray[np.float64] | None] = None
+    _min_profile: ClassVar[NDArray[np.float64] | None] = None
 
-    def __post_init__(self) -> None:
-        self._capacity_factor = _as_series(self.capacity_factor)
-        self._min_capacity_factor = _as_series(self.min_capacity_factor)
-        self._profile = _as_series(self.profile)
-        self._min_profile = _as_series(self.min_profile)
+    def __setattr__(self, name: str, value: object) -> None:
+        """
+        Set an attribute, refreshing the coerced array cache for envelope fields.
+
+        Assigning a public series field -- one that has a ``_<name>`` cache slot, i.e.
+        ``capacity_factor``, ``min_capacity_factor``, ``profile``, ``min_profile`` --
+        whether in __init__ or later, also rewrites its cached ``_``-prefixed array via
+        ``_as_series``, so the cache can never go stale.
+        """
+        super().__setattr__(name, value)
+        if not name.startswith("_") and hasattr(type(self), f"_{name}"):
+            super().__setattr__(f"_{name}", _as_series(value))
 
     @property
     def key(self) -> str:

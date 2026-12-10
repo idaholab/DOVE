@@ -80,20 +80,31 @@ class CashFlow(ABC):
     sign: int = 0
     driver: tuple[DriverSide, "Resource"] | None = None
 
-    def __post_init__(self) -> None:
+    def __setattr__(self, name: str, value: object) -> None:
         """
-        Process the cashflow's price_profile after initialization.
-        """
-        # Convert price_profile
-        self.price_profile = np.asarray(self.price_profile, float).ravel()
+        Set an attribute, normalizing/validating the fields that need it on EVERY
+        assignment (construction and later), so neither can go stale if reassigned.
 
-        if self.driver is not None:
-            side, _res = self.driver
+        Unlike ``Subcomponent``, a cashflow coerces in place -- ``price_profile`` is both
+        the input field and the working array that ``evaluate`` reads -- so there is no
+        separate ``_``-prefixed cache here.
+
+          - ``price_profile`` is coerced to a 1-D float array via ``np.asarray(...).ravel()``.
+          - ``driver`` has its side checked against ``DriverSide``; an invalid side raises.
+
+        Previously both ran once in ``__post_init__``, so e.g. ``cf.price_profile = [...]``
+        left a raw list behind and ``cf.driver = ("bogus", r)`` was accepted unchecked.
+        """
+        if name == "price_profile":
+            value = np.asarray(value, float).ravel()
+        elif name == "driver" and value is not None:
+            side, _res = value  # type: ignore[misc]
             allowed_sides = get_args(DriverSide)
             if side not in allowed_sides:
                 raise ValueError(
                     f"{self.name}: driver side '{side}' is not one of {allowed_sides}."
                 )
+        super().__setattr__(name, value)
 
     def evaluate(self, t: int, dispatch: float) -> float:
         """

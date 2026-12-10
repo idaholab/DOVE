@@ -36,6 +36,46 @@ def test_series_coerced_to_arrays():
     assert p._capacity_factor.tolist() == [1.0, 0.8]
 
 
+@pytest.mark.unit()
+@pytest.mark.parametrize(
+    "field_name",
+    ["capacity_factor", "min_capacity_factor", "profile", "min_profile"],
+)
+def test_series_cache_refreshes_on_reassignment(field_name):
+    # Regression (PR #60 review): a series field reassigned AFTER construction must
+    # re-coerce its cached ``_``-prefixed array. Previously the cache was filled once in
+    # __post_init__, so a later ``port.capacity_factor = [...]`` left the old array in
+    # place and the model was built from stale data (a silent wrong result).
+    p = Port(resource=Resource(name="e"))
+    setattr(p, field_name, [1.0, 0.5])
+    cached = getattr(p, f"_{field_name}")
+    assert isinstance(cached, np.ndarray)
+    assert cached.tolist() == [1.0, 0.5]
+
+    # Reassigning updates the cache; setting to None clears it.
+    setattr(p, field_name, [0.25, 0.75])
+    assert getattr(p, f"_{field_name}").tolist() == [0.25, 0.75]
+    setattr(p, field_name, None)
+    assert getattr(p, f"_{field_name}") is None
+
+
+@pytest.mark.unit()
+def test_envelope_getters_reflect_reassigned_series():
+    # The derived getters/nameplate must follow a post-construction reassignment too,
+    # not just the raw cache.
+    p = Port(resource=Resource(name="e"), capacity=5.0, capacity_factor=[1.0, 0.8])
+    assert p.capacity_at_timestep(1) == 4.0  # 5.0 * 0.8
+
+    p.capacity_factor = [0.2, 0.4]
+    assert p.capacity_at_timestep(1) == 2.0  # 5.0 * 0.4, not the stale 4.0
+
+    # nameplate derives from the absolute profile cache, so it must track reassignment.
+    q = Port(resource=Resource(name="e"), profile=[1.0, 7.0, 3.0])
+    assert q.nameplate == 7.0
+    q.profile = [2.0, 4.0]
+    assert q.nameplate == 4.0
+
+
 # ===========================================================================
 # Port — envelope getters
 # ===========================================================================
