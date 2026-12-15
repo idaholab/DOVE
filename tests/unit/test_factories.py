@@ -137,3 +137,52 @@ def test_storage_rates_default_to_reservoir_capacity():
     comp = storage(name="batt", resource=e, reservoir=Reservoir(capacity=4.0))
     for p in comp.ports:
         assert p.capacity == 4.0  # DOVE's rate=1.0 -> absolute = level capacity
+
+
+# ===========================================================================
+# Reuse: factories copy their subcomponents, never mutate the caller's objects
+# ===========================================================================
+@pytest.mark.unit()
+def test_reused_port_is_copied_not_mutated_across_source_and_sink():
+    # Reusing one Port across two factory calls must not rewire the first component.
+    e = Resource(name="e")
+    p = Port(capacity=5.0)
+    c1 = source(name="c1", resource=e, flow=p)
+    c2 = sink(name="c2", resource=e, flow=p)
+
+    assert p.direction is None  # caller's Port left untouched
+    assert c1.ports[0].direction == "out"  # not flipped to "in" by the later sink()
+    assert c2.ports[0].direction == "in"
+    assert c1.ports[0] is not c2.ports[0]  # distinct objects, not one shared Port
+    assert c1.ports[0] is not p
+
+
+@pytest.mark.unit()
+def test_reused_principal_is_copied_not_mutated_in_converter():
+    steam = Resource(name="steam")
+    elec = Resource(name="elec")
+    principal = Port(resource=elec, capacity=3.0)
+    comp = converter(
+        name="gen",
+        consumes=[steam],
+        produces=[elec],
+        principal=principal,
+        transfer_fn=RatioTransfer(input_resources={steam: 1.0}, output_resources={elec: 1.0}),
+    )
+    assert principal.direction is None  # caller's principal not pinned
+    elec_port = next(p for p in comp.ports if p.resource is elec)
+    assert elec_port is not principal and elec_port.direction == "out"
+
+
+@pytest.mark.unit()
+def test_reused_reservoir_is_copied_not_mutated_in_storage():
+    e = Resource(name="e")
+    h = Resource(name="h")
+    r = Reservoir(capacity=4.0)
+    s1 = storage(name="s1", resource=e, reservoir=r)
+    s2 = storage(name="s2", resource=h, reservoir=r)
+
+    assert r.resource is None  # caller's Reservoir untouched
+    assert s1.reservoirs[0].resource is e  # each storage gets its own, correctly resourced
+    assert s2.reservoirs[0].resource is h
+    assert s1.reservoirs[0] is not s2.reservoirs[0]

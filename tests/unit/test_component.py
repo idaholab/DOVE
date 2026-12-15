@@ -58,6 +58,18 @@ def test_validate_rejects_duplicate_port_keys():
 
 
 @pytest.mark.unit()
+@pytest.mark.parametrize("bad_direction", [None, "sideways"])
+def test_validate_rejects_invalid_port_direction(bad_direction):
+    # A port in a component must declare a valid direction. A None/invalid direction would
+    # otherwise be silently dropped from the model (flow_keys skips it) and the solve would
+    # succeed on wrong data, rather than erroring.
+    e = Resource(name="e")
+    comp = Component(name="c", ports=[Port(resource=e, direction=bad_direction, capacity=1.0)])
+    with pytest.raises(ValueError, match="must be one of"):
+        comp.validate(HORIZON)
+
+
+@pytest.mark.unit()
 def test_validate_rejects_duplicate_reservoir_keys():
     e = Resource(name="e")
     comp = Component(

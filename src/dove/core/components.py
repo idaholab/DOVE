@@ -27,8 +27,8 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, get_args
 
 from .resource import Resource
 from .subcomponents import Direction, Port, Reservoir
@@ -110,8 +110,18 @@ class Component:
             Number of timesteps the system runs; passed through to port/reservoir
             series-length checks.
         """
+        # Every port must declare a valid direction. Derived from Direction (so it can't
+        # drift) and enforced at runtime -- a None/invalid direction is otherwise dropped
+        # silently from the model (flow_keys skips it) and the solve succeeds with wrong data.
+        directions = get_args(Direction)
+        for p in self.ports:
+            if p.direction not in directions:
+                raise ValueError(
+                    f"{self.name}: port '{p.key}' has direction {p.direction!r}; "
+                    f"must be one of {directions}."
+                )
+
         # Two flows on the same component cannot share a name in the same direction.
-        directions: tuple[Direction, ...] = ("in", "out")
         for direction in directions:
             keys = [p.key for p in self.ports_by_direction(direction)]
             if len(keys) != len(set(keys)):
@@ -161,6 +171,19 @@ class Component:
 # ===========================================================================
 
 
+def _adopt_port(
+    flow: Port | None,
+    resource: Resource,
+    direction: Direction,
+    *,
+    fallback: Port | None = None,
+) -> Port:
+    """Fresh Port for a factory, with resource/direction set. A supplied ``flow`` is copied,
+    never mutated, so reusing one Port across factory calls can't rewire a built component."""
+    base = flow if flow is not None else (fallback if fallback is not None else Port())
+    return replace(base, resource=resource, direction=direction)
+
+
 def source(
     name: str,
     resource: Resource,
@@ -169,10 +192,7 @@ def source(
     cashflows: Sequence[CashFlow] = (),
 ) -> Component:
     """One "out" port of ``resource``, limited by ``flow``. No reservoir, no balance."""
-    port = flow if flow is not None else Port()
-    port.resource = resource
-    port.direction = "out"
-    return Component(name=name, ports=[port], cashflows=list(cashflows))
+    return Component(name=name, ports=[_adopt_port(flow, resource, "out")], cashflows=list(cashflows))
 
 
 def sink(
@@ -183,10 +203,7 @@ def sink(
     cashflows: Sequence[CashFlow] = (),
 ) -> Component:
     """Mirror of ``source``: one "in" port of ``resource``, limited by ``flow``."""
-    port = flow if flow is not None else Port()
-    port.resource = resource
-    port.direction = "in"
-    return Component(name=name, ports=[port], cashflows=list(cashflows))
+    return Component(name=name, ports=[_adopt_port(flow, resource, "in")], cashflows=list(cashflows))
 
 
 def converter(
@@ -215,21 +232,16 @@ def converter(
             f"not supported. Please ensure consumed and produced resources are distinct."
         )
 
+    # ``principal`` is read (not mutated) to decide which slot it fills; ``_adopt_port``
+    # copies it into that slot so the caller's Port is never rewired.
     principal_res = principal.resource
     ports: list[Port] = []
     for r in consumes:
-        ports.append(principal if r == principal_res and principal.direction != "out" else Port())
-        ports[-1].resource = r
-        ports[-1].direction = "in"
+        is_principal = r == principal_res and principal.direction != "out"
+        ports.append(_adopt_port(principal if is_principal else None, r, "in"))
     for r in produces:
-        ports.append(principal if r == principal_res and principal.direction != "in" else Port())
-        ports[-1].resource = r
-        ports[-1].direction = "out"
-    # Ensure the principal's direction is pinned from whether it is consumed/produced.
-    if principal_res in produces:
-        principal.direction = "out"
-    elif principal_res in consumes:
-        principal.direction = "in"
+        is_principal = r == principal_res and principal.direction != "in"
+        ports.append(_adopt_port(principal if is_principal else None, r, "out"))
     return Component(
         name=name, ports=ports, transfer_fn=transfer_fn, cashflows=list(cashflows)
     )
@@ -248,13 +260,12 @@ def storage(
     An "in" port (charge) + an "out" port (discharge) + one Reservoir. Rates are
     absolute and default to the reservoir's capacity when omitted (DOVE's rate=1.0).
     """
-    reservoir.resource = resource
-    chg = charge if charge is not None else Port(capacity=reservoir.capacity)
-    dis = discharge if discharge is not None else Port(capacity=reservoir.capacity)
-    chg.resource = resource
-    chg.direction = "in"
-    dis.resource = resource
-    dis.direction = "out"
+    # Copy the reservoir and ports rather than mutating the caller's objects (same reuse
+    # hazard as the Port factories); ports default to the reservoir's capacity as the rate.
+    reservoir = replace(reservoir, resource=resource)
+    rate = Port(capacity=reservoir.capacity)
+    chg = _adopt_port(charge, resource, "in", fallback=rate)
+    dis = _adopt_port(discharge, resource, "out", fallback=rate)
     return Component(
         name=name, ports=[chg, dis], reservoirs=[reservoir], cashflows=list(cashflows)
     )
