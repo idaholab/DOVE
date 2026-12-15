@@ -113,6 +113,24 @@ def test_validate_storage_needs_a_port():
         comp.validate(HORIZON)
 
 
+@pytest.mark.unit()
+def test_validate_reservoir_needs_registered_ports():
+    # A storage's level balance resolves its charge/discharge flows through
+    # reservoir_ports; a reservoir with no registered pair (e.g. built by hand
+    # instead of via storage()) is rejected rather than crashing at build.
+    e = Resource(name="e")
+    comp = Component(
+        name="c",
+        ports=[
+            Port(resource=e, direction="in", capacity=1.0),
+            Port(resource=e, direction="out", capacity=1.0),
+        ],
+        reservoirs=[Reservoir(resource=e, capacity=4.0)],
+    )
+    with pytest.raises(ValueError, match="needs a registered charge"):
+        comp.validate(HORIZON)
+
+
 # ===========================================================================
 # validate() — delegation to ports and reservoirs
 # ===========================================================================

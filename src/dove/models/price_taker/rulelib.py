@@ -615,8 +615,9 @@ def level_balance_rule(m: pyo.ConcreteModel, cname: str, rkey: str, t: int) -> p
         prev = m.initial_level[lkey]
     else:
         prev = m.level[lkey, m.T.prev(t)]
-    inflow = m.flow[(cname, rkey, "in"), t]
-    outflow = m.flow[(cname, rkey, "out"), t]
+    charge, discharge = m.system.comp_map[cname].reservoir_ports[rkey]
+    inflow = m.flow[(cname, charge.key, "in"), t]
+    outflow = m.flow[(cname, discharge.key, "out"), t]
     root_rte = reservoir.rte**0.5
     return m.level[lkey, t] == prev + (inflow * root_rte - outflow / root_rte)
 

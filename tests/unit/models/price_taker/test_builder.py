@@ -769,3 +769,26 @@ def test_driver_level_resolves_to_level_var():
     ).build("price_taker").model
     var = get_cashflow_dispatch_value(m, stor, stor.cashflows[0], 0)
     assert var is m.level[("batt", "e"), 0]
+
+
+@pytest.mark.unit()
+@pytest.mark.parametrize(
+    "stor_kwargs",
+    [
+        {"reservoir": dc.Reservoir(name="soc", capacity=4.0)},
+        {
+            "reservoir": dc.Reservoir(capacity=4.0),
+            "charge": dc.Port(name="charge", capacity=4.0),
+        },
+    ],
+    ids=["named-reservoir", "named-charge-port"],
+)
+def test_storage_with_named_port_or_reservoir_builds(stor_kwargs):
+    # level_balance resolves charge/discharge flows by resource+direction, so an
+    # explicit name on the reservoir or a port no longer breaks the level key.
+    e = dc.Resource("e")
+    stor = dc.storage(name="batt", resource=e, **stor_kwargs)
+    m = dc.System(
+        [dc.source(name="src", resource=e, flow=dc.Port(capacity=5.0)), stor], [e], [0]
+    ).build("price_taker").model
+    assert m.level_balance[("batt", stor.reservoirs[0].key), 0] is not None

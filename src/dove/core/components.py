@@ -56,6 +56,11 @@ class Component:
     name: str
     ports: list[Port] = field(default_factory=list)
     reservoirs: list[Reservoir] = field(default_factory=list)
+    # Each reservoir key -> its (charge "in", discharge "out") ports objects. 
+    # Structural metadata, so excluded from eq/repr.
+    reservoir_ports: dict[str, tuple[Port, Port]] = field(
+        default_factory=dict, compare=False, repr=False
+    )
     transfer_fn: TransferFunc | None = None
     cashflows: list[CashFlow] = field(default_factory=list)
 
@@ -164,6 +169,29 @@ class Component:
             p.validate(self.name, horizon)
         for r in self.reservoirs:
             r.validate(self.name, horizon)
+        self._validate_reservoir_links()
+
+    def _validate_reservoir_links(self) -> None:
+        """
+        Every reservoir must register a valid ("in", "out") pair of its own ports.
+
+        The level balance resolves a reservoir's charge/discharge flows through
+        ``reservoir_ports`` (a port's key need not equal the reservoir's), so a
+        reservoir with no valid pair is rejected here rather than crashing at build.
+        The ``storage()`` factory wires this automatically.
+        """
+        for r in self.reservoirs:
+            pair = self.reservoir_ports.get(r.key)
+            valid = (
+                pair is not None
+                and all(any(p is q for q in self.ports) for p in pair)
+                and (pair[0].direction, pair[1].direction) == ("in", "out")
+            )
+            if not valid:
+                raise ValueError(
+                    f"{self.name}: reservoir '{r.key}' needs a registered charge ('in') and "
+                    f"discharge ('out') port; build storages with the storage() factory."
+                )
 
 
 # ===========================================================================
@@ -267,7 +295,11 @@ def storage(
     chg = _adopt_port(charge, resource, "in", fallback=rate)
     dis = _adopt_port(discharge, resource, "out", fallback=rate)
     return Component(
-        name=name, ports=[chg, dis], reservoirs=[reservoir], cashflows=list(cashflows)
+        name=name,
+        ports=[chg, dis],
+        reservoirs=[reservoir],
+        reservoir_ports={reservoir.key: (chg, dis)},
+        cashflows=list(cashflows),
     )
 
 
