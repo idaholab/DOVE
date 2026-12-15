@@ -394,15 +394,15 @@ class Reservoir(Subcomponent):
 
     Attributes
     ----------
-    initial : float | None
-        Starting level; None lets the optimizer choose.
+    initial_stored : float | None
+        Starting level as a fraction of capacity in [0, 1]; None lets the optimizer choose.
     periodic : bool
         Require the final level to return to the initial level. Default True.
     rte : float
         Round-trip efficiency in (0, 1]. Default 1.0 (lossless).
     """
 
-    initial: float | None = None
+    initial_stored: float | None = None
     periodic: bool = True
     rte: float = 1.0
 
@@ -417,7 +417,7 @@ class Reservoir(Subcomponent):
           - an absolute ``profile`` is NOT used (reservoir profiles are not yet
             supported -- use ``capacity`` with an optional ``capacity_factor``),
           - ``rte`` lies in (0, 1],
-          - the initial level fits between empty and the capacity,
+          - initial_stored is a fraction in [0, 1],
           - the reserve floor never exceeds the level cap at any timestep.
 
         Parameters
@@ -451,10 +451,10 @@ class Reservoir(Subcomponent):
         # Shared envelope checks (capacity sign, factor ranges, series coverage).
         self._validate_envelope(where, horizon)
 
-        # A starting level must fit inside the reservoir: between empty and full.
-        if self.initial is not None and not (0.0 <= self.initial <= self.capacity):
+        # A starting level is a fraction of capacity, so it must be in [0, 1].
+        if self.initial_stored is not None and not (0.0 <= self.initial_stored <= 1.0):
             raise ValueError(
-                f"{where}: initial level (={self.initial}) is not in [0, {self.capacity}]."
+                f"{where}: initial_stored (={self.initial_stored}) is not in [0, 1]."
             )
 
         # The reserve floor cannot sit above the level cap at any timestep.

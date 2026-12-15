@@ -678,7 +678,7 @@ def level_minimum_rule(m: pyo.ConcreteModel, cname: str, rkey: str, t: int) -> p
 
 def initial_storage_rule(m: pyo.ConcreteModel, cname: str, rkey: str) -> pyo.Expression:
     """
-    Pin the initial level to the user value, if one was given (absolute).
+    Pin the initial level to initial_stored x capacity, if a fraction was given.
 
     Parameters
     ----------
@@ -696,9 +696,9 @@ def initial_storage_rule(m: pyo.ConcreteModel, cname: str, rkey: str) -> pyo.Exp
         reservoir has no user-set initial level.
     """
     reservoir = _reservoir(m, cname, rkey)
-    if reservoir.initial is None:
+    if reservoir.initial_stored is None:
         return pyo.Constraint.Skip
-    return m.initial_level[(cname, rkey)] == reservoir.initial
+    return m.initial_level[(cname, rkey)] == reservoir.initial_stored * reservoir.capacity
 
 
 def periodic_storage_rule(m: pyo.ConcreteModel, cname: str, rkey: str) -> pyo.Expression:

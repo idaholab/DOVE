@@ -47,9 +47,8 @@ def generic_system_setup():
             cashflows=converter_cfs or (),
         )
 
-        # Storage: rates were fractions of capacity (0.5 * 40 = 20 absolute each way);
-        # initial was a fraction of capacity, now absolute (0.0 fraction -> 0.0 absolute).
-        # initial is pinned by default so the SOC trajectory has a unique optimum -- without
+        # Storage: rates are absolute (20 each way); initial_stored is a fraction of capacity.
+        # initial_stored is pinned by default so the SOC trajectory has a unique optimum -- without
         # an explicit value, and with no cashflow on the level/charge/discharge directly, the
         # solver may place the periodic wraparound point at any timestep with no objective
         # change, making exact per-timestep levels non-reproducible across solver builds. Pass
@@ -57,7 +56,7 @@ def generic_system_setup():
         storage = dc.storage(
             name="elec_storage",
             resource=electricity,
-            reservoir=dc.Reservoir(capacity=40, rte=0.9, initial=storage_initial),
+            reservoir=dc.Reservoir(capacity=40, rte=0.9, initial_stored=storage_initial),
             charge=dc.Port(capacity=20),
             discharge=dc.Port(capacity=20),
             cashflows=storage_cfs or (),

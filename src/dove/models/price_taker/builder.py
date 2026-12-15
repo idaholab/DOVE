@@ -191,8 +191,8 @@ class PriceTakerBuilder(BaseModelBuilder):
         m.flow = pyo.Var(m.FLOW, m.T, within=pyo.NonNegativeReals)
         m.level = pyo.Var(m.LEVEL, m.T, within=pyo.NonNegativeReals)
 
-        # initial_level is ABSOLUTE (unlike DOVE's fractional initial_stored), so
-        # its upper bound must be stated explicitly as the reservoir's level capacity.
+        # m.initial_level is the absolute level var (bounds 0..capacity); the user's
+        # fractional initial_stored pins it in initial_storage_rule.
         reservoir_map = self.system.reservoir_map
 
         def _init_bounds(_m: pyo.ConcreteModel, cname: str, rkey: str) -> tuple[float, float]:

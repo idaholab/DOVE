@@ -64,19 +64,18 @@ def create_example_system():
         ],
     )
 
-    # initial is ABSOLUTE now: old initial_stored was a fraction of installed_capacity,
-    # so 0.5*1.0 = 0.5 and 0.2*2.0 = 0.4.
+    # initial_stored is a fraction of capacity, in [0, 1].
     steam_storage = dc.storage(
         name="steam_storage",
         resource=steam,
-        reservoir=dc.Reservoir(capacity=1.0, initial=0.5, periodic=True),
+        reservoir=dc.Reservoir(capacity=1.0, initial_stored=0.5, periodic=True),
     )
 
     # Rates were fractions of capacity: 0.5*2.0 = 1.0 charge, 0.25*2.0 = 0.5 discharge.
     elec_storage = dc.storage(
         name="elec_storage",
         resource=elec,
-        reservoir=dc.Reservoir(capacity=2.0, initial=0.4, periodic=False),
+        reservoir=dc.Reservoir(capacity=2.0, initial_stored=0.2, periodic=False),
         charge=dc.Port(capacity=1.0),
         discharge=dc.Port(capacity=0.5),
     )

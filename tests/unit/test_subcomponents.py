@@ -182,7 +182,7 @@ def test_reservoir_getters_and_defaults():
     assert r.minimum_at_timestep(0) == 0.0
     assert r.rte == 1.0
     assert r.periodic is True
-    assert r.initial is None  # optimizer-chosen
+    assert r.initial_stored is None  # optimizer-chosen
 
 
 @pytest.mark.unit()
@@ -209,8 +209,8 @@ def test_reservoir_capacity_factor_scales_level_cap():
         ({"capacity": 5.0, "rte": 1.5}, "rte (=1.5) is not in (0, 1]"),
         ({"capacity": 5.0, "rte": 0.0}, "rte (=0.0) is not in (0, 1]"),
         ({"capacity": 5.0, "capacity_factor": [1.2]}, "capacity_factor value at timestep"),
-        ({"capacity": 5.0, "initial": -0.5}, "initial level (=-0.5) is not in [0, 5.0]"),
-        ({"capacity": 5.0, "initial": 6.0}, "initial level (=6.0) is not in [0, 5.0]"),
+        ({"capacity": 5.0, "initial_stored": -0.5}, "initial_stored (=-0.5) is not in [0, 1]"),
+        ({"capacity": 5.0, "initial_stored": 6.0}, "initial_stored (=6.0) is not in [0, 1]"),
     ],
 )
 def test_reservoir_validate_raises(kwargs, msg_substr):
@@ -221,6 +221,6 @@ def test_reservoir_validate_raises(kwargs, msg_substr):
 
 @pytest.mark.unit()
 def test_reservoir_valid_passes():
-    Reservoir(resource=Resource(name="e"), capacity=4.0, rte=0.9, initial=2.0).validate(
+    Reservoir(resource=Resource(name="e"), capacity=4.0, rte=0.9, initial_stored=0.5).validate(
         "comp", HORIZON
     )
