@@ -82,6 +82,22 @@ def _check_in_unit_interval(where: str, label: str, series: NDArray[np.float64] 
             raise ValueError(f"{where}: {label} value at timestep {i} ({value}) is not in [0, 1].")
 
 
+def _check_nonnegative(where: str, label: str, series: NDArray[np.float64] | None) -> None:
+    """
+    Checks that: an absolute envelope is a magnitude, so every value must be >= 0.
+
+    Raises unless every value in ``series`` is nonnegative. No-op when series is None.
+    A negative upper bound would make the dispatch constraint ``|x| <= (negative)``
+    infeasible, so a negative profile is rejected here rather than surfacing later as a
+    silently infeasible model.
+    """
+    if series is None:
+        return
+    for i, value in enumerate(series):
+        if value < 0:
+            raise ValueError(f"{where}: {label} value at timestep {i} ({value}) is negative.")
+
+
 def _check_covers_horizon(
     where: str, label: str, series: NDArray[np.float64] | None, horizon: int
 ) -> None:
@@ -118,7 +134,7 @@ class Subcomponent:
 
     The envelope is written one of two mutually exclusive ways: NORMALIZED, a
     nameplate ``capacity`` optionally scaled by a ``capacity_factor`` in [0,1];
-    or ABSOLUTE, a ``profile`` already in resource units.
+    or ABSOLUTE, a nonnegative ``profile`` already in resource units.
 
     Attributes
     ----------
@@ -131,7 +147,7 @@ class Subcomponent:
     capacity_factor, min_capacity_factor : TimeDependent | None
         Per-timestep fractions in [0,1] scaling the nameplate.
     profile, min_profile : TimeDependent | None
-        Absolute per-timestep envelope, in resource units.
+        Absolute per-timestep envelope, in resource units. Nonnegative (a magnitude).
     """
 
     resource: Resource | None = None
@@ -280,9 +296,9 @@ class Subcomponent:
         Run the envelope checks shared by every subcomponent.
 
         Covers: the normalized/absolute forms are not both used; capacity is
-        non-negative; factors lie in [0, 1]; every series covers ``horizon``.
-        Leaves the minimum-vs-maximum check to the caller, since a flow that is
-        fixed ignores its minimum (see ``Port.validate``).
+        non-negative; factors lie in [0, 1]; absolute profiles are non-negative;
+        every series covers ``horizon``. Leaves the minimum-vs-maximum check to the
+        caller, since a flow that is fixed ignores its minimum (see ``Port.validate``).
         """
         # The envelope is given one way or the other, not a mix.
         self._check_envelope_exclusive(where)
@@ -294,6 +310,10 @@ class Subcomponent:
         # A capacity factor is a fraction of the nameplate, so it stays within 0 and 1.
         _check_in_unit_interval(where, "capacity_factor", self._capacity_factor)
         _check_in_unit_interval(where, "min_capacity_factor", self._min_capacity_factor)
+
+        # An absolute profile is a magnitude in resource units, so it cannot be negative.
+        _check_nonnegative(where, "profile", self._profile)
+        _check_nonnegative(where, "min_profile", self._min_profile)
 
         # Every time series must cover the whole dispatch window.
         for label in ("capacity_factor", "min_capacity_factor", "profile", "min_profile"):

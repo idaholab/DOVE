@@ -137,6 +137,9 @@ def test_port_validate_accepts_unbounded_flow():
         ({"capacity": 5.0, "ramp_freq": -1}, "ramp_freq (=-1) cannot be negative"),
         ({"capacity": 5.0, "ramp_freq": 0.5}, "must be an integer"),
         ({"capacity": 5.0, "capacity_factor": [0.1]}, "too short for the dispatch window"),
+        ({"capacity": 5.0, "capacity_factor": 0.9}, "A single scalar value is not currently supported"),
+        ({"profile": [-1.0, 2.0]}, "profile value at timestep 0 (-1.0) is negative"),
+        ({"min_profile": [-1.0, 0.0]}, "min_profile value at timestep 0 (-1.0) is negative"),
         (
             {"capacity": 10.0, "capacity_factor": [0.1, 0.1], "min_capacity_factor": [0.2, 0.2]},
             "minimum (2.0) exceeds maximum (1.0)",
