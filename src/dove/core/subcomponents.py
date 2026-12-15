@@ -247,6 +247,24 @@ class Subcomponent:
                 f"(profile/min_profile), not both."
             )
 
+    def _check_envelope_form_complete(self, where: str) -> None:
+        """
+        Checks that: a partial envelope whose extra field would be silently ignored is
+        rejected -- a scaling factor needs a nameplate to scale, and an absolute floor
+        needs a ceiling.
+
+        Raises if a capacity factor is set without a capacity, or min_profile without profile.
+        """
+        if (self._capacity_factor is not None or self._min_capacity_factor is not None) and self.capacity is None:
+            raise ValueError(
+                f"{where}: capacity_factor/min_capacity_factor scale a nameplate capacity, "
+                f"but no capacity is set."
+            )
+        if self._min_profile is not None and self._profile is None:
+            raise ValueError(
+                f"{where}: min_profile is a floor under an absolute profile, but no profile is set."
+            )
+
     def _check_minimum_within_maximum(self, where: str) -> None:
         """
         Checks that: the floor cannot sit above the ceiling -- the minimum must never
@@ -273,8 +291,10 @@ class Subcomponent:
         every series covers ``horizon``. Leaves the minimum-vs-maximum check to the
         caller, since a flow that is fixed ignores its minimum (see ``Port.validate``).
         """
-        # The envelope is given one way or the other, not a mix.
+        # The envelope is given one way or the other, not a mix, and the chosen form is
+        # complete (no scaling factor without a capacity, no floor-only absolute profile).
         self._check_envelope_exclusive(where)
+        self._check_envelope_form_complete(where)
 
         # A capacity is a size, so it cannot be negative.
         if self.capacity is not None and self.capacity < 0:

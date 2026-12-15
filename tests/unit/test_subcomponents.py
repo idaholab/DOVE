@@ -139,7 +139,13 @@ def test_port_validate_accepts_unbounded_flow():
         ({"capacity": 5.0, "capacity_factor": [0.1]}, "too short for the dispatch window"),
         ({"capacity": 5.0, "capacity_factor": 0.9}, "A single scalar value is not currently supported"),
         ({"profile": [-1.0, 2.0]}, "profile value at timestep 0 (-1.0) is negative"),
-        ({"min_profile": [-1.0, 0.0]}, "min_profile value at timestep 0 (-1.0) is negative"),
+        (
+            {"profile": [2.0, 2.0], "min_profile": [-1.0, 0.0]},
+            "min_profile value at timestep 0 (-1.0) is negative",
+        ),
+        ({"capacity_factor": [0.5, 0.5]}, "no capacity is set"),
+        ({"min_capacity_factor": [0.5, 0.5]}, "no capacity is set"),
+        ({"min_profile": [0.5, 0.5]}, "no profile is set"),
         (
             {"capacity": 10.0, "capacity_factor": [0.1, 0.1], "min_capacity_factor": [0.2, 0.2]},
             "minimum (2.0) exceeds maximum (1.0)",
