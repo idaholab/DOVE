@@ -186,9 +186,8 @@ class PriceTakerBuilder(BaseModelBuilder):
         - steady_bin: binary indicator for steady state operation (RAMP_FLOW only)
         """
         m = self.model
-        # One flow var per port; one level var per reservoir. Storage's charge and
-        # discharge are ordinary port flows, so there is no separate soc/charge/
-        # discharge family and no STORAGE/NON_STORAGE split.
+        # One flow var per port; one level var per reservoir. 
+        # Storage's charge and discharge are ordinary port flows
         m.flow = pyo.Var(m.FLOW, m.T, within=pyo.NonNegativeReals)
         m.level = pyo.Var(m.LEVEL, m.T, within=pyo.NonNegativeReals)
 
@@ -205,9 +204,7 @@ class PriceTakerBuilder(BaseModelBuilder):
 
         m.initial_level = pyo.Var(m.LEVEL, within=pyo.NonNegativeReals, bounds=_init_bounds)
 
-        # Ramp-tracking vars are declared only over the flows that set ramp_freq>0
-        # (RAMP_FLOW), not the whole flow set. They track ramp events for the
-        # frequency limit; the binaries force the flow difference to 0 when unset.
+        # Ramp-tracking vars are declared only over primary flows that set ramp_freq>0 (RAMP_FLOW)
         # Not physical flows -- don't use them in the objective.
         if len(m.RAMP_FLOW) > 0:
             m.ramp_up = pyo.Var(m.RAMP_FLOW, m.T, within=pyo.NonNegativeReals)
@@ -245,9 +242,7 @@ class PriceTakerBuilder(BaseModelBuilder):
         """
         m = self.model
 
-        # Envelope constraints, per flow. Capacity and minimum apply to every
-        # flow (storage charge/discharge included -- that is what folds the old
-        # charge_limit/discharge_limit/soc minimum into one uniform pair).
+        # Envelope constraints, per flow. Capacity and minimum apply to every flow 
         m.capacity = pyo.Constraint(m.FLOW, m.T, rule=prl.capacity_rule)
         m.minimum = pyo.Constraint(m.FLOW, m.T, rule=prl.minimum_rule)
 

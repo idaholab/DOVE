@@ -42,13 +42,7 @@ from numpy.typing import NDArray
 from .resource import Resource
 
 # A per-timestep series: one value for each timestep in the dispatch window.
-#
-# NOTE: a single scalar is NOT currently accepted for the envelope fields
-# (capacity_factor, min_capacity_factor, profile, min_profile) -- a provided series must
-# cover the whole horizon (see ``_check_covers_horizon``). This is a deliberate choice for
-# now: supply a full-length array. It is left open to adding scalar "same value at every
-# timestep" broadcast semantics later if users request it. (The nameplate ``capacity`` is a
-# separate scalar field and is unaffected.)
+# NOTE: a single scalar is NOT currently accepted for the envelope fields 
 TimeDependent: TypeAlias = Sequence[float] | NDArray[np.float64]
 
 # A port's direction. One flow per port, so storage uses two.
@@ -160,32 +154,11 @@ class Subcomponent:
     profile: TimeDependent | None = None
     min_profile: TimeDependent | None = None
 
-    # Why each envelope field exists twice -- a public and a ``_``-prefixed version:
-    # the two hold the SAME data in two shapes, for two jobs.
-    #   - The public field (``capacity_factor``) is the INPUT shape: what the user writes,
-    #     and they may be loose about it -- a scalar (0.5), a list, or an array are all fine.
-    #   - The private field (``_capacity_factor``) is the WORKING shape: that input coerced
-    #     once to a standardized 1-D array (or None). Every reader that does the actual math
-    #     (capacity_at_timestep, nameplate, validators, builder -- ~20 sites, some per
-    #     timestep) reads this, so none of them has to re-ask "scalar, list, or array?".
-    # (Think form-field-text vs. parsed-value.) We keep both rather than collapsing to one
-    # coerced field because a dataclass compares fields with ``==``, and an ndarray-valued
-    # field breaks the generated __eq__ ("truth value of an array is ambiguous"); the plain
-    # public value keeps equality working.
+    # Public field (e.g. ``capacity_factor``) is the INPUT shape: what the user writes,
+    # and there is flexibility -- a scalar (0.5), a list, or an array are all fine.
     #
-    # Each public field keeps its coerced array cached under its leading-underscore name
-    # (``capacity_factor`` -> ``_capacity_factor``, etc.). ``__setattr__`` keeps each cache
-    # in sync on every assignment, so a public field reassigned AFTER construction (e.g.
-    # ``port.capacity_factor = [...]``) cannot leave a stale array behind.
-    #
-    # These caches are declared ClassVar (default None) so the dataclass does NOT treat
-    # them as fields -- if it did, __init__ would assign their None default AFTER
-    # __setattr__ had already cached the coerced array, clobbering it; and they would also
-    # leak into the generated __repr__/__eq__ (ndarray __eq__ even breaks dataclass
-    # equality). __setattr__ instead sets a per-instance attribute that shadows the
-    # class-level None. The set of these ClassVars is the single source of truth for which
-    # fields __setattr__ coerces: a public field is a "series field" iff a ``_<name>``
-    # cache slot exists.
+    # Private field (e.g. ``_capacity_factor``) is the WORKING shape: that input coerced
+    # once to a standardized 1-D array (or None)
     _capacity_factor: ClassVar[NDArray[np.float64] | None] = None
     _min_capacity_factor: ClassVar[NDArray[np.float64] | None] = None
     _profile: ClassVar[NDArray[np.float64] | None] = None
