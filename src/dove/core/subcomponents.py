@@ -25,7 +25,7 @@ Classes
 
 Types
 -----
-    - `TimeDependent`: scalar or per-timestep series
+    - `TimeDependent`: a per-timestep series (one value per timestep; scalars not currently accepted)
     - `Direction`: a port's direction, "in" or "out"
 """
 
@@ -41,14 +41,29 @@ from numpy.typing import NDArray
 
 from .resource import Resource
 
-TimeDependent: TypeAlias = float | Sequence[float] | NDArray[np.float64]
+# A per-timestep series: one value for each timestep in the dispatch window.
+#
+# NOTE: a single scalar is NOT currently accepted for the envelope fields
+# (capacity_factor, min_capacity_factor, profile, min_profile) -- a provided series must
+# cover the whole horizon (see ``_check_covers_horizon``). This is a deliberate choice for
+# now: supply a full-length array. It is left open to adding scalar "same value at every
+# timestep" broadcast semantics later if users request it. (The nameplate ``capacity`` is a
+# separate scalar field and is unaffected.)
+TimeDependent: TypeAlias = Sequence[float] | NDArray[np.float64]
 
 # A port's direction. One flow per port, so storage uses two.
 Direction: TypeAlias = Literal["in", "out"]
 
 
 def _as_series(value: TimeDependent | None) -> NDArray[np.float64] | None:
-    """Coerce a scalar/sequence to a 1-D float array, or pass through None."""
+    """
+    Coerce a sequence/array to a 1-D float array, or pass through None.
+
+    A scalar is still coerced here (to a length-1 array) rather than rejected outright, so a
+    mistaken scalar surfaces as a clear "too short for the dispatch window" error from
+    ``_check_covers_horizon`` instead of a cryptic one; scalars are not currently an accepted
+    input (see ``TimeDependent``).
+    """
     if value is None:
         return None
     return np.asarray(value, float).ravel()
@@ -73,16 +88,16 @@ def _check_covers_horizon(
     """
     Checks that: a provided time series gives a value for every timestep.
 
-    A series (even length 1) is indexed directly by timestep, with no broadcast, so
-    any provided series must be at least ``horizon`` long. A single value that should
-    apply at every timestep is passed as a scalar (e.g. ``capacity=5.0``), not a
-    length-1 series. Raises unless ``series`` is None or at least ``horizon`` long.
+    Each envelope series is indexed directly by timestep, with no broadcast, so any provided
+    series must cover the whole dispatch window -- at least ``horizon`` long. A single scalar
+    is not currently accepted (see ``TimeDependent``); supply a value per timestep. Raises
+    unless ``series`` is None or at least ``horizon`` long.
     """
     if series is not None and len(series) < horizon:
         raise ValueError(
             f"{where}: {label} has length {len(series)}, too short for the dispatch "
-            f"window (needs a value per timestep, i.e. length >= {horizon}; a single "
-            f"value that applies at every timestep should be passed as a scalar)."
+            f"window; provide a value per timestep (length >= {horizon}). A single scalar "
+            f"value is not currently supported."
         )
 
 
