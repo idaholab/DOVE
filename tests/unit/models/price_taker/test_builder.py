@@ -784,11 +784,62 @@ def test_driver_level_resolves_to_level_var():
     ids=["named-reservoir", "named-charge-port"],
 )
 def test_storage_with_named_port_or_reservoir_builds(stor_kwargs):
-    # level_balance resolves charge/discharge flows by resource+direction, so an
-    # explicit name on the reservoir or a port no longer breaks the level key.
+    # level_balance resolves charge/discharge flows by resource+direction
     e = dc.Resource("e")
     stor = dc.storage(name="batt", resource=e, **stor_kwargs)
     m = dc.System(
         [dc.source(name="src", resource=e, flow=dc.Port(capacity=5.0)), stor], [e], [0]
     ).build("price_taker").model
     assert m.level_balance[("batt", stor.reservoirs[0].key), 0] is not None
+
+
+@pytest.mark.unit()
+def test_driver_resolves_flow_on_named_port():
+    # driver=(side, resource) resolves through the port's real key
+    e = dc.Resource("e")
+    src = dc.source(
+        name="s3",
+        resource=e,
+        flow=dc.Port(name="gen", capacity=1.0),
+        cashflows=[dc.Revenue(name="r", driver=("out", e), price_profile=[1.0])],
+    )
+    m = dc.System(
+        [src, dc.sink(name="d", resource=e, flow=dc.Port(capacity=5.0))], [e], [0]
+    ).build("price_taker").model
+    var = get_cashflow_dispatch_value(m, src, src.cashflows[0], 0)
+    assert var is m.flow[("s3", "gen", "out"), 0]
+
+
+@pytest.mark.unit()
+def test_driver_resolves_level_on_named_reservoir():
+    # driver=("level", resource) resolves through the reservoir's real key.
+    e = dc.Resource("e")
+    stor = dc.storage(
+        name="b",
+        resource=e,
+        reservoir=dc.Reservoir(name="soc", capacity=4.0),
+        cashflows=[dc.Cost(name="hold", driver=("level", e), price_profile=[1.0])],
+    )
+    m = dc.System(
+        [dc.source(name="src", resource=e, flow=dc.Port(capacity=5.0)), stor], [e], [0]
+    ).build("price_taker").model
+    var = get_cashflow_dispatch_value(m, stor, stor.cashflows[0], 0)
+    assert var is m.level[("b", "soc"), 0]
+
+
+@pytest.mark.unit()
+def test_driver_missing_side_raises():
+    # A driver pointing at a side the component doesn't have (here "in" on a source)
+    # gives a clear error naming the available flows, not an opaque KeyError.
+    e = dc.Resource("e")
+    src = dc.source(
+        name="s4",
+        resource=e,
+        flow=dc.Port(capacity=1.0),
+        cashflows=[dc.Cost(name="c", driver=("in", e), price_profile=[1.0])],
+    )
+    sys = dc.System([src, dc.sink(name="d", resource=e, flow=dc.Port(capacity=5.0))], [e], [0])
+    with pytest.raises(ValueError, match="matches no flow"):
+        sys.build("price_taker")
+
+

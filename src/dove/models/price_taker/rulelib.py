@@ -73,6 +73,21 @@ def _reservoir(m: pyo.ConcreteModel, cname: str, rkey: str) -> Any:
     return m.system.reservoir_map[(cname, rkey)]
 
 
+def _reservoir_flow_key(comp: Any, resource_name: str, direction: str) -> tuple[str, str, str]:
+    """
+    Flow key for a reservoir's charge ("in") / discharge ("out") flow.
+
+    Resolved by (resource, direction) -- a port's key need not equal the resource
+    name. The flow-uniqueness rule makes the match unique and ``Component.validate``
+    guarantees both flows exist, so this always finds one.
+    """
+    p = next(
+        p for p in comp.ports
+        if p.direction == direction and p.resource is not None and p.resource.name == resource_name
+    )
+    return (comp.name, p.key, direction)
+
+
 def _ramps_apply(m: pyo.ConcreteModel, cname: str) -> bool:
     """
     Report whether ramp-rate rules apply to flows on this component.
@@ -615,9 +630,10 @@ def level_balance_rule(m: pyo.ConcreteModel, cname: str, rkey: str, t: int) -> p
         prev = m.initial_level[lkey]
     else:
         prev = m.level[lkey, m.T.prev(t)]
-    charge, discharge = m.system.comp_map[cname].reservoir_ports[rkey]
-    inflow = m.flow[(cname, charge.key, "in"), t]
-    outflow = m.flow[(cname, discharge.key, "out"), t]
+    comp = m.system.comp_map[cname]
+    rname = reservoir.resource.name
+    inflow = m.flow[_reservoir_flow_key(comp, rname, "in"), t]
+    outflow = m.flow[_reservoir_flow_key(comp, rname, "out"), t]
     root_rte = reservoir.rte**0.5
     return m.level[lkey, t] == prev + (inflow * root_rte - outflow / root_rte)
 
@@ -735,9 +751,13 @@ def _resolve_driver(m: pyo.ConcreteModel, comp: "Component", cf: "CashFlow", t: 
     """
     Resolve a cashflow's driver to the Pyomo var it prices.
 
-    ``cf.driver = (side, resource)`` with side in {"in", "out", "level"}. When
-    None: a component with exactly one flow uses it; a component with several
-    flows raises, naming them (a silent guess is the old driver_var bug class).
+    ``cf.driver = (side, resource)`` with side in {"in", "out", "level"}. The flow
+    or level is found by searching the component's ports/reservoirs for the matching
+    direction and resource (a port's key need not equal the resource name), so a
+    named port or reservoir resolves correctly; a side the component lacks raises a
+    clear error listing its flows rather than a KeyError. At most one flow can match,
+    since ``validate`` forbids two same-resource flows in a direction. When None: a
+    component with exactly one flow uses it, otherwise it raises, naming them.
 
     Parameters
     ----------
@@ -758,22 +778,37 @@ def _resolve_driver(m: pyo.ConcreteModel, comp: "Component", cf: "CashFlow", t: 
     Raises
     ------
     ValueError
-        If the driver is None and the component has more than one flow.
+        If the driver is None and the component has more than one flow, or a
+        ``(side, resource)`` driver matches no flow.
     """
     if cf.driver is None:
-        flow_keys = [(comp.name, p.key, p.direction) for p in comp.ports]
-        if len(flow_keys) == 1:
-            return m.flow[flow_keys[0], t]
+        if len(comp.ports) == 1:
+            p = comp.ports[0]
+            return m.flow[(comp.name, p.key, p.direction), t]
         raise ValueError(
-            f"{cf.name}: cashflow on component '{comp.name}' has {len(flow_keys)} "
+            f"{cf.name}: cashflow on component '{comp.name}' has {len(comp.ports)} "
             f"flows; set driver=(side, resource). Available flows: "
             f"{[(p.key, p.direction) for p in comp.ports]}."
         )
 
+    # Find the port/reservoir matching the driver's (side, resource), keying off its
+    # real .key (a named port's key is not the resource name). available lists every flow
+    # so a wrong side (e.g. "in" on a source) reports what the component actually has.
     side, resource = cf.driver
     if side == "level":
-        return m.level[(comp.name, resource.name), t]
-    return m.flow[(comp.name, resource.name, side), t]
+        cands = comp.reservoirs
+        available = [("level", r.key) for r in comp.reservoirs]
+    else:
+        cands = [p for p in comp.ports if p.direction == side]
+        available = [(p.direction, p.key) for p in comp.ports]
+    matches = [c for c in cands if c.resource is not None and c.resource.name == resource.name]
+    if not matches:
+        raise ValueError(
+            f"{cf.name}: driver {(side, resource.name)} matches no flow on component "
+            f"'{comp.name}'; available: {available}."
+        )
+    sub = matches[0]
+    return m.level[(comp.name, sub.key), t] if side == "level" else m.flow[(comp.name, sub.key, side), t]
 
 
 def get_cashflow_dispatch_value(

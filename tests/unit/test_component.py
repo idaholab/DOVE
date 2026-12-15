@@ -58,6 +58,23 @@ def test_validate_rejects_duplicate_port_keys():
 
 
 @pytest.mark.unit()
+def test_validate_rejects_duplicate_resource_in_direction():
+    # Two "out" flows of the same resource (distinct keys, one named) pass the key
+    # check but are still rejected: a driver and the resource balance identify a flow
+    # by (component, resource, direction), so same-resource flows are not allowed.
+    e = Resource(name="e")
+    comp = Component(
+        name="c",
+        ports=[
+            Port(resource=e, direction="out", capacity=1.0),
+            Port(resource=e, name="gen2", direction="out", capacity=2.0),
+        ],
+    )
+    with pytest.raises(ValueError, match="at most one 'out' flow per resource"):
+        comp.validate(HORIZON)
+
+
+@pytest.mark.unit()
 @pytest.mark.parametrize("bad_direction", [None, "sideways"])
 def test_validate_rejects_invalid_port_direction(bad_direction):
     # A port in a component must declare a valid direction. A None/invalid direction would
@@ -114,20 +131,17 @@ def test_validate_storage_needs_a_port():
 
 
 @pytest.mark.unit()
-def test_validate_reservoir_needs_registered_ports():
-    # A storage's level balance resolves its charge/discharge flows through
-    # reservoir_ports; a reservoir with no registered pair (e.g. built by hand
-    # instead of via storage()) is rejected rather than crashing at build.
+def test_validate_reservoir_needs_charge_and_discharge_flows():
+    # A storage's level balance resolves its charge/discharge flows by (resource,
+    # direction); a reservoir missing one side (here no "out" flow) is rejected at
+    # validate rather than crashing at build.
     e = Resource(name="e")
     comp = Component(
         name="c",
-        ports=[
-            Port(resource=e, direction="in", capacity=1.0),
-            Port(resource=e, direction="out", capacity=1.0),
-        ],
+        ports=[Port(resource=e, direction="in", capacity=1.0)],
         reservoirs=[Reservoir(resource=e, capacity=4.0)],
     )
-    with pytest.raises(ValueError, match="needs a registered charge"):
+    with pytest.raises(ValueError, match="needs a charge .'in'. and discharge"):
         comp.validate(HORIZON)
 
 
