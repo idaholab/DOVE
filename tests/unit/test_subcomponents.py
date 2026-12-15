@@ -172,6 +172,22 @@ def test_port_valid_ramp_settings_pass():
     assert p.ramp_freq == 2
 
 
+@pytest.mark.unit()
+@pytest.mark.parametrize("ramp_kwargs", [{"ramp_freq": 2}, {"ramp_limit": 0.5}])
+def test_ramp_settings_require_a_nameplate(ramp_kwargs):
+    # A flow with no capacity or profile has no nameplate to ramp against (e.g. a
+    # converter's secondary flow, pinned by the transfer function). Setting a ramp limit
+    # or frequency on it is rejected at validate
+    unbounded = Port(resource=Resource(name="e"), direction="out", **ramp_kwargs)
+    with pytest.raises(ValueError, match="require a capacity or profile"):
+        unbounded.validate("comp", HORIZON)
+
+    # The same settings are fine on a bounded flow.
+    Port(resource=Resource(name="e"), direction="out", capacity=1.0, **ramp_kwargs).validate(
+        "comp", HORIZON
+    )
+
+
 # ===========================================================================
 # Reservoir — getters and validate
 # ===========================================================================

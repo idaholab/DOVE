@@ -42,7 +42,7 @@ from numpy.typing import NDArray
 from .resource import Resource
 
 # A per-timestep series: one value for each timestep in the dispatch window.
-# NOTE: a single scalar is NOT currently accepted for the envelope fields 
+# NOTE: a single scalar is NOT currently accepted for the envelope fields
 TimeDependent: TypeAlias = Sequence[float] | NDArray[np.float64]
 
 # A port's direction. One flow per port, so storage uses two.
@@ -331,6 +331,7 @@ class Port(Subcomponent):
         Raises ValueError unless the shared envelope checks pass (see
         ``Subcomponent._validate_envelope``) and, in addition:
           - ``ramp_limit`` lies in [0, 1] and ``ramp_freq`` is a non-negative int,
+          - ramp settings are not applied to a flow with no nameplate (capacity/profile),
           - the minimum never exceeds the maximum at any timestep.
 
         Warns, rather than raises, when ``fixed`` is combined with a minimum: the
@@ -360,6 +361,14 @@ class Port(Subcomponent):
             raise ValueError(f"{where}: ramp_freq (={self.ramp_freq}) must be an integer.")
         if self.ramp_freq < 0:
             raise ValueError(f"{where}: ramp_freq (={self.ramp_freq}) cannot be negative.")
+
+        # Ramp settings need a nameplate (capacity/profile) to bound against. A flow pinned
+        # only by a transfer function has none, so reject rather than silently drop or crash.
+        if self.nameplate is None and (self.ramp_freq > 0 or self.ramp_limit < 1.0):
+            raise ValueError(
+                f"{where}: ramp_limit/ramp_freq require a capacity or profile, but this flow "
+                f"has neither; set ramp limits on the bounded flow instead."
+            )
 
         # The floor must sit at or below the ceiling -- unless the flow is fixed, in which
         # case the minimum is ignored (so dispatch can be fixed, matching DOVE) and we warn.
