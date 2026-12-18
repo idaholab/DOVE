@@ -1,19 +1,33 @@
 # Copyright 2024, Battelle Energy Alliance, LLC
 # ALL RIGHTS RESERVED
 """
-Assertion helpers that check a solved system respects the constraints its
-components declare, plus a relaxation utility for confirming a constraint is
-economically binding.
+A *feasibility* layer for example dispatch: assert the reported solution is
+feasible with respect to the bounds each component declares, and that a few
+constraints are economically binding.
+
+What this layer does and does NOT prove
+---------------------------------------
+These feasibility checks recompute each bound from the SAME subcomponent methods
+the solver's rules use (``capacity_at_timestep``, ``minimum_at_timestep``,
+``nameplate``, the rte level recurrence -- see ``price_taker/rulelib.py``). A
+solver never violates the constraints it was handed, so a check that shares that
+code path can only catch two things:
+
+    1. a results-EXTRACTION bug (wrong column name or flipped sign), or
+    2. a constraint that was dropped from the model entirely.
+
+It canNOT catch a bug inside those shared methods, and it says nothing about
+whether the dispatch is *optimal* or the cashflows are right -- a wrong-but-feasible
+dispatch passes everything here. Optimality/regression is the job of the gold
+comparison in ``_gold.py``; the one non-tautological check below is the
+relaxation test, which re-solves and confirms a constraint actually binds.
 
 Adapted from ``examples/check_constraints_working.py`` in idaholab/DOVE#46
-(by @caleb-sitton-inl); rewritten against the port ontology and turned from
-print diagnostics into assertions.
+(by @caleb-sitton-inl); rewritten against the port ontology.
 
-Column conventions (from the price-taker builder):
-    - a port flow is ``{comp}_{port.key}_{consumes|produces}``; "in" flows are
-      stored negative, so magnitudes are taken with ``abs``.
-    - a reservoir level is ``{comp}_{reservoir.key}_level``.
-    - ``objective`` is the maximized net value.
+Column conventions (from the price-taker builder): a port flow is
+``{comp}_{port.key}_{consumes|produces}`` ("in" flows stored negative), a
+reservoir level is ``{comp}_{reservoir.key}_level``, ``objective`` is maximized.
 """
 
 from __future__ import annotations
@@ -104,9 +118,51 @@ def assert_ramp_limit_respected(system, results, tol=TOL):
             )
 
 
+def assert_ramp_freq_respected(system, results):
+    """
+    A port with ``ramp_freq > 0`` has at most one ramp event per trailing window
+    of that length (mirrors ``rulelib.ramp_freq_window_rule``).
+
+    A "ramp event" is read heuristically from the flow trace as a step larger than
+    a small fraction of the nameplate; the solver counts it via binaries we cannot
+    see in the results, so this is an approximate completeness check, not exact.
+    """
+    for name, comp in system.comp_map.items():
+        for port in comp.ports:
+            if port.ramp_freq <= 0 or port.nameplate is None:
+                continue
+            flow = _flow(results, name, port)
+            thr = 1e-6 * port.nameplate
+            events = np.abs(np.diff(flow)) > thr
+            window = port.ramp_freq
+            for i in range(len(events) - window + 1):
+                count = int(np.sum(events[i : i + window]))
+                assert count <= 1, (
+                    f"{name}.{port.key}: {count} ramp events in a {window}-step window "
+                    f"starting at t={i + 1}; ramp_freq allows 1"
+                )
+
+
+def assert_storage_level_within_bounds(system, results, tol=TOL):
+    """Each reservoir level stays within its capacity and minimum envelope."""
+    horizon = len(system.dispatch_window)
+    for name, comp in system.comp_map.items():
+        for r in comp.reservoirs:
+            level = results[f"{name}_{r.key}_level"].to_numpy()
+            for t in range(horizon):
+                hi = r.capacity_at_timestep(t)
+                lo = r.minimum_at_timestep(t)
+                assert level[t] <= hi + tol, (
+                    f"{name}.{r.key}: level {level[t]} exceeds capacity {hi} at t={t}"
+                )
+                assert level[t] >= lo - tol, (
+                    f"{name}.{r.key}: level {level[t]} below minimum {lo} at t={t}"
+                )
+
+
 def assert_storage_balance(system, results, tol=BALANCE_TOL):
     """
-    Each reservoir obeys its level balance, honoring rte, initial level and periodicity.
+    Each reservoir obeys its level recurrence, honoring rte, initial level and periodicity.
 
         level[t] == level[t-1] + charge[t]*sqrt(rte) - discharge[t]/sqrt(rte)
     """
@@ -121,8 +177,7 @@ def assert_storage_balance(system, results, tol=BALANCE_TOL):
             for t in range(1, len(level)):
                 expected = level[t - 1] + charge[t] * root - discharge[t] / root
                 assert abs(level[t] - expected) <= tol, (
-                    f"{name}.{r.key}: level balance off at t={t} "
-                    f"({level[t]} != {expected})"
+                    f"{name}.{r.key}: level balance off at t={t} ({level[t]} != {expected})"
                 )
 
             # Back out the initial level from the t=0 balance.
@@ -138,12 +193,14 @@ def assert_storage_balance(system, results, tol=BALANCE_TOL):
                 )
 
 
-def assert_all_constraints(system, results):
-    """Run every structural constraint check against a solved system."""
+def assert_dispatch_feasible(system, results):
+    """Run every feasibility check against a solved system."""
     assert_capacity_respected(system, results)
     assert_minimum_respected(system, results)
     assert_fixed_respected(system, results)
     assert_ramp_limit_respected(system, results)
+    assert_ramp_freq_respected(system, results)
+    assert_storage_level_within_bounds(system, results)
     assert_storage_balance(system, results)
 
 
@@ -169,7 +226,10 @@ def assert_relaxation_improves_objective(
 ):
     """
     Relaxing a binding constraint must not lower the maximized objective, and
-    (with ``strict``) must raise it — evidence the constraint was economically binding.
+    (with ``strict``) must raise it -- evidence the constraint was economically binding.
+
+    This is the one check here that is not tautological against the builder: it
+    re-solves and compares optima, so it fails if the constraint is silently absent.
     """
     orig_obj = float(orig_results["objective"].iloc[0])
     relaxed = relax_and_resolve(system, subcomponent, attribute, new_value, **solver_kw)
