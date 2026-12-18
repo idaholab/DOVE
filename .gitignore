@@ -27,3 +27,8 @@ docs/build/
 ### VS Code
 ###
 .vscode/
+
+###
+### Example script output
+###
+examples/output/

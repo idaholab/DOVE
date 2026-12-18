@@ -21,13 +21,19 @@ from __future__ import annotations
 
 from abc import ABC
 from dataclasses import dataclass, field
-from typing import Literal, TypeAlias, get_args
+from typing import TYPE_CHECKING, Literal, TypeAlias, get_args
 
 import numpy as np
 from numpy.typing import NDArray
 
+if TYPE_CHECKING:
+    from .resource import Resource
+
 TimeDependent: TypeAlias = list[float] | NDArray[np.float64]
-DriverVar: TypeAlias = Literal["flow", "charge", "discharge", "soc"]
+
+# What side of a component a cashflow is driven by: a port's flow ("in"/"out")
+# or a store's level ("level"). Paired with the resource it refers to.
+DriverSide: TypeAlias = Literal["in", "out", "level"]
 
 
 @dataclass
@@ -56,11 +62,13 @@ class CashFlow(ABC):
         Flag indicating if the price is levelized, defaults to False. (Not Implemented)
     sign : int, optional
         Direction of the cash flow (positive or negative), defaults to 0.
-    driver_var : DriverVar, optional
-        Name of the model variable whose value drives this cash flow's dispatch quantity.
-        One of "flow", "charge", "discharge", or "soc". Defaults to "flow", which uses the
-        component's capacity resource flow. Storage components should set this to "charge",
-        "discharge", or "soc" as appropriate, since storage components have no "flow" variable.
+    driver : tuple[DriverSide, Resource] | None, optional
+        The flow or level that drives this cashflow's dispatch quantity, as
+        ``(side, resource)`` where side is "in", "out", or "level". Defaults to
+        None: if the owning component has exactly one flow, that flow is used; if
+        it has several, resolution raises, naming the available flows (a silent
+        guess on an ambiguous component is the bug class the old ``driver_var``
+        enum produced).
     """
 
     name: str
@@ -70,21 +78,33 @@ class CashFlow(ABC):
     scalex: float = 1.0
     price_is_levelized: bool = False
     sign: int = 0
-    driver_var: DriverVar = "flow"
+    driver: tuple[DriverSide, "Resource"] | None = None
 
-    def __post_init__(self) -> None:
+    def __setattr__(self, name: str, value: object) -> None:
         """
-        Process the cashflow's price_profile after initialization.
-        """
-        # Convert price_profile
-        self.price_profile = np.asarray(self.price_profile, float).ravel()
+        Set an attribute, normalizing/validating the fields that need it on EVERY
+        assignment (construction and later), so neither can go stale if reassigned.
 
-        allowed_driver_vars = get_args(DriverVar)
-        if self.driver_var not in allowed_driver_vars:
-            raise ValueError(
-                f"{self.name}: driver_var '{self.driver_var}' is not one of "
-                f"{allowed_driver_vars}."
-            )
+        Unlike ``Subcomponent``, a cashflow coerces in place -- ``price_profile`` is both
+        the input field and the working array that ``evaluate`` reads -- so there is no
+        separate ``_``-prefixed cache here.
+
+          - ``price_profile`` is coerced to a 1-D float array via ``np.asarray(...).ravel()``.
+          - ``driver`` has its side checked against ``DriverSide``; an invalid side raises.
+
+        Previously both ran once in ``__post_init__``, so e.g. ``cf.price_profile = [...]``
+        left a raw list behind and ``cf.driver = ("bogus", r)`` was accepted unchecked.
+        """
+        if name == "price_profile":
+            value = np.asarray(value, float).ravel()
+        elif name == "driver" and value is not None:
+            side, _res = value  # type: ignore[misc]
+            allowed_sides = get_args(DriverSide)
+            if side not in allowed_sides:
+                raise ValueError(
+                    f"{self.name}: driver side '{side}' is not one of {allowed_sides}."
+                )
+        super().__setattr__(name, value)
 
     def evaluate(self, t: int, dispatch: float) -> float:
         """
@@ -156,3 +176,12 @@ class Revenue(CashFlow):
     """
 
     sign: int = +1
+
+
+__all__ = [
+    "CashFlow",
+    "Cost",
+    "Revenue",
+    "DriverSide",
+    "TimeDependent",
+]

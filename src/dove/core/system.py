@@ -22,7 +22,8 @@ from typing import TYPE_CHECKING, Any, Self, cast
 
 from dove.models import BUILDER_REGISTRY
 
-from . import Component, Resource, Sink, Storage
+from . import Component, Resource
+from .subcomponents import Port, Reservoir
 
 if TYPE_CHECKING:
     from dove.models.base import BaseModelBuilder
@@ -77,28 +78,51 @@ class System:
         self._built_model: BaseModelBuilder | None = None
 
     @property
-    def non_storage_comp_names(self) -> list[str]:
-        """The names of all non-storage components in the system."""
-        return [cn for cn in self.comp_map if not isinstance(self.comp_map[cn], Storage)]
+    def flow_keys(self) -> list[tuple[str, str, str]]:
+        """Every flow in the system, keyed ``(component, port_key, direction)``."""
+        return [
+            (cn, p.key, p.direction)
+            for cn, comp in self.comp_map.items()
+            for p in comp.ports
+            if p.direction is not None
+        ]
 
     @property
-    def storage_comp_names(self) -> list[str]:
-        """The names of all storage components in the system."""
-        return [cn for cn in self.comp_map if isinstance(self.comp_map[cn], Storage)]
+    def level_keys(self) -> list[tuple[str, str]]:
+        """Every reservoir in the system, keyed ``(component, reservoir_key)``."""
+        return [
+            (cn, r.key) for cn, comp in self.comp_map.items() for r in comp.reservoirs
+        ]
+
+    @property
+    def port_map(self) -> dict[tuple[str, str, str], Port]:
+        """Map each flow key to its ``Port`` object."""
+        return {
+            (cn, p.key, p.direction): p
+            for cn, comp in self.comp_map.items()
+            for p in comp.ports
+            if p.direction is not None
+        }
+
+    @property
+    def reservoir_map(self) -> dict[tuple[str, str], Reservoir]:
+        """Map each level key to its ``Reservoir`` object (keyed by owning component)."""
+        return {
+            (cn, r.key): r for cn, comp in self.comp_map.items() for r in comp.reservoirs
+        }
 
     def summary(self) -> None:
         """
         Print a summary of the system configuration.
 
-        Displays information about the number and names of components and resources,
-        categorizes components into storage and non-storage types, and shows
-        the time horizon length.
+        Displays the number and names of components and resources, the counts of
+        flows and reservoirs, and the time horizon length.
         """
         info = {
             "num_components": len(self.components),
             "component_names": [c.name for c in self.components],
-            "non_storage_components": self.non_storage_comp_names,
-            "storage_components": self.storage_comp_names,
+            "num_flows": len(self.flow_keys),
+            "num_levels": len(self.level_keys),
             "num_resources": len(self.resources),
             "resource_names": [r.name for r in self.resources],
             "dispatch_window_length": len(self.dispatch_window),
@@ -148,7 +172,10 @@ class System:
         Checks that:
         - Component names are unique
         - Resource names are unique
-        - Time series data has been provided that covers the dispatch_window
+        - Each component is well-formed (delegated to ``Component.validate``,
+          which also validates every port and reservoir, including that their
+          time series cover the dispatch window)
+        - Each cashflow's price_profile covers the dispatch window
         """
         # Check for unique component names
         component_names = [comp.name for comp in self.components]
@@ -160,31 +187,23 @@ class System:
         if len(resource_names) != len(set(resource_names)):
             raise ValueError("Resource names must be unique!")
 
-        # Check that the necessary time series data is available
-        time_series_errors = ""
-        min_length = max(self.dispatch_window) + 1
-        for comp in self.components:
-            time_series = {
-                "capacity_factor": comp.capacity_factor,
-                "min_capacity_factor": comp.min_capacity_factor,
-            }
-            if getattr(comp, "demand_profile", None) is not None:
-                comp = cast("Sink", comp)  # Must be a Sink if it has demand_profile
-                time_series.update({"demand_profile": comp.demand_profile})  # type: ignore[dict-item]
-            if getattr(comp, "min_demand_profile", None) is not None:
-                comp = cast("Sink", comp)  # Must be a Sink if it has min_demand_profile
-                time_series.update({"min_demand_profile": comp.min_demand_profile})  # type: ignore[dict-item]
-            time_series.update(
-                {f"{cf.name} price_profile": cf.price_profile for cf in comp.cashflows}
-            )
+        horizon = max(self.dispatch_window) + 1
 
-            for ts_name, ts_data in time_series.items():
-                if len(ts_data) > 0 and len(ts_data) < min_length:
-                    error_msg = (
-                        f"\n{comp.name}: time series data for {ts_name} is of insufficient length "
-                        f"to cover the system's dispatch_window ({len(ts_data)} < {min_length})."
+        # Structural + per-port/reservoir validation, including series lengths.
+        for comp in self.components:
+            comp.validate(horizon)
+
+        # Cashflow price_profile lengths are not covered by Component.validate.
+        time_series_errors = ""
+        for comp in self.components:
+            for cf in comp.cashflows:
+                data = cf.price_profile
+                if 0 < len(data) < horizon:
+                    time_series_errors += (
+                        f"\n{comp.name}: time series data for {cf.name} price_profile is of "
+                        f"insufficient length to cover the system's dispatch_window "
+                        f"({len(data)} < {horizon})."
                     )
-                    time_series_errors += error_msg
 
         if len(time_series_errors) > 0:
             raise ValueError(time_series_errors)
@@ -246,3 +265,8 @@ class System:
 
         built_model.solve(**kw)
         return built_model.extract_results()
+
+
+__all__ = [
+    "System",
+]
