@@ -162,7 +162,7 @@ git push origin feature/your-feature-name
   | Task                    | Command                                |
   | ----------------------- | -------------------------------------- |
   | Clone repository        | `git clone <REPO_URL>`                 |
-  | Install dependencies    | `uv pip sync --all-packages`           |
+  | Install dependencies    | `uv sync --all-packages`               |
   | Set up pre-commit hooks | `pre-commit install --install-hooks`   |
   | Create a new branch     | `git checkout -b feature/your-feature` |
   | Lint code               | `uv run ruff check .`                  |
