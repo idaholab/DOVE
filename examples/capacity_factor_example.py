@@ -6,7 +6,9 @@ import numpy as np
 
 import dove.core as dc
 
-if __name__ == "__main__":
+
+def build_system() -> dc.System:
+    """Build the capacity-factor demo system."""
     elec = dc.Resource(name="electricity")
 
     # This is a capacity factor time series, which is accepted directly
@@ -136,10 +138,13 @@ if __name__ == "__main__":
         ],
     )
 
-    sys = dc.System(
+    return dc.System(
         components=[wind, solar, npp, grid, importelec, exportelec],
         resources=[elec],
         dispatch_window=np.arange(0, len(wind_cap_fac_ts)),
     )
-    results = sys.solve()
+
+
+if __name__ == "__main__":
+    results = build_system().solve()
     print(results)

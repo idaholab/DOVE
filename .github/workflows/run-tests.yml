@@ -64,6 +64,9 @@ jobs:
         shell: bash -el {0}
         run: |
           uv run python examples/capacity_factor_example.py
+          uv run python examples/minimums_example.py
           uv run python examples/ramping_test.py
+          uv run python examples/simple_demonstration.py
+          uv run python examples/storage_limits.py
           uv run python examples/storage_test.py
           uv run python examples/transfer_example.py

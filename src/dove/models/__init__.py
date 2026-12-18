@@ -12,18 +12,16 @@ The module defines:
 
 Examples
 --------
-To register a new model builder:
-    ```
+To register a new model builder::
+
     @register_builder("my_model")
     class MyModelBuilder(BaseModelBuilder):
         ...
-    ```
 
-To access a registered builder:
-    ```
+To access a registered builder::
+
     builder_cls = BUILDER_REGISTRY["my_model"]
     builder = builder_cls(...)
-    ```
 """
 
 from collections.abc import Callable

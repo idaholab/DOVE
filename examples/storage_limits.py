@@ -2,13 +2,13 @@
 # Copyright 2024, Battelle Energy Alliance, LLC
 """ """
 
-import numpy as np
-
 import dove.core as dc
 
-if __name__ == "__main__":
+
+def build_system() -> dc.System:
+    """Build the storage charge/discharge-rate demo system."""
     # Time series data:
-    prices = np.array([0, 0, 0, 2, 1])
+    prices = [0, 0, 0, 2, 1]
 
     # Resources
     resrc = dc.Resource(name="resource")
@@ -47,10 +47,13 @@ if __name__ == "__main__":
         cashflows=[sales],
     )
 
-    sys = dc.System(
+    return dc.System(
         components=[src, storg, snk],
         resources=[resrc],
         dispatch_window=[0, 1, 2, 3, 4],
     )
-    results = sys.solve(model_type="price_taker")
+
+
+if __name__ == "__main__":
+    results = build_system().solve(model_type="price_taker")
     print(results)

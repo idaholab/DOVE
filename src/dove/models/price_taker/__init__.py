@@ -2,7 +2,7 @@
 # ALL RIGHTS RESERVED
 """
 ``dove.models.price_taker``
-========================
+===========================
 
 Price Taker model building functionality.
 

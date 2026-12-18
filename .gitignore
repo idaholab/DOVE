@@ -31,4 +31,6 @@ docs/build/
 ###
 ### Example script output
 ###
-examples/output/
+examples/output/*
+# Keep the results embedded in the docs (quick-start) under version control
+!examples/output/simple_demo.csv

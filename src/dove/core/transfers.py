@@ -44,7 +44,8 @@ class RatioTransfer:
     involves relevant waste products. This class is intended to be used to enforce relationships
     between input and output quantities as well as ratios between multiple different inputs and
     ratios between multiple different outputs. This is comparable to a chemical balance
-    relationship, where A, B, C, and D are constant floats:
+    relationship, where A, B, C, and D are constant floats::
+
         A(input_resource_1) + B(input_resource_2) -> C(output_resource_1) + D(output_resource_2)
 
     Parameters

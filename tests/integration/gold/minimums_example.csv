@@ -1,0 +1,4 @@
+,production_res_produces,market_1_res_consumes,market_2_res_consumes,net_cashflow,objective
+0,3.0,-1.0,-2.0,-3.0,19.0
+1,4.0,-2.0,-2.0,0.0,19.0
+2,4.5,-3.5,-1.0,22.0,19.0
