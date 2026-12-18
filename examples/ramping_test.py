@@ -26,19 +26,14 @@ RAMP_LIMIT = 0.5
 RAMP_FREQ = 2
 
 
-def create_test_system(with_ramping=True):
+def build_system(with_ramping: bool = True) -> System:
     """
-    Create a test system with ramping-constrained components.
+    Build a test system with ramping-constrained components.
 
     Parameters
     ----------
     with_ramping : bool, default=True
-        Whether to include ramping constraints in the system
-
-    Returns
-    -------
-    System
-        A DOVE System object configured for ramping test
+        Whether to include ramping constraints on the generator's principal port.
     """
     # Time periods
     hours = list(range(11))
@@ -115,8 +110,8 @@ def run_test():
     Run the ramping test and analyze results.
     """
     # Create systems with and without ramping constraints
-    system_with_ramping = create_test_system(with_ramping=True)
-    system_without_ramping = create_test_system(with_ramping=False)
+    system_with_ramping = build_system(with_ramping=True)
+    system_without_ramping = build_system(with_ramping=False)
 
     # Solve both systems
     results_with_ramping = system_with_ramping.solve(model_type="price_taker")

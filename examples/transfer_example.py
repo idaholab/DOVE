@@ -8,7 +8,9 @@ import dove.core as dc
 
 OUTPUT_DIR = Path(__file__).parent / "output"
 
-if __name__ == "__main__":
+
+def build_system() -> dc.System:
+    """Build the transfer-function demo system (ratio + polynomial transfers)."""
     funding = dc.Resource(name="funding")
     labor = dc.Resource(name="labor")
     collaboration = dc.Resource(name="collaboration")
@@ -122,7 +124,7 @@ if __name__ == "__main__":
         ],
     )
 
-    sys = dc.System(
+    return dc.System(
         components=[
             funding_source,
             labor_source,
@@ -136,7 +138,10 @@ if __name__ == "__main__":
         ],
         resources=[funding, labor, collaboration, work],
     )
-    results = sys.solve(solver="ipopt")
+
+
+if __name__ == "__main__":
+    results = build_system().solve(solver="ipopt")
     print(results)
     OUTPUT_DIR.mkdir(exist_ok=True)
     results.to_csv(OUTPUT_DIR / "example_transfers.csv")

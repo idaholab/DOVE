@@ -6,7 +6,9 @@ import numpy as np
 
 import dove.core as dc
 
-if __name__ == "__main__":
+
+def build_system() -> dc.System:
+    """Build the storage arbitrage demo system."""
     ############################
     ### System Resources
     ############################
@@ -103,14 +105,13 @@ if __name__ == "__main__":
     ############################
     ### System Definition
     ############################
-    components = [steamer, steam_storage, gen, market_linear, market_spike, steam_offload]
-    resources = [elec, steam]
-    dispatch_window = np.arange(0, len(linear_price))
-    sys = dc.System(
-        components=components,
-        resources=resources,
-        dispatch_window=dispatch_window,
+    return dc.System(
+        components=[steamer, steam_storage, gen, market_linear, market_spike, steam_offload],
+        resources=[elec, steam],
+        dispatch_window=np.arange(0, len(linear_price)),
     )
-    results = sys.solve()
 
+
+if __name__ == "__main__":
+    results = build_system().solve()
     print(results)
