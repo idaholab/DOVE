@@ -14,14 +14,14 @@ Classes
     Resource: A dataclass representing a system resource with a name and optional unit.
 
 Examples
----------
-    ```
-    # Create a resource for electricity with kilowatt-hours as unit
+--------
+Create a resource for electricity with kilowatt-hours as unit::
+
     electricity = Resource(name="electricity", unit="kWh")
 
-    # Create a resource without a specific unit
+Create a resource without a specific unit::
+
     labor = Resource(name="labor")
-    ```
 """
 
 from dataclasses import dataclass
