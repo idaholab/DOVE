@@ -28,7 +28,7 @@ gen = dc.converter(
         capacity=3,
     ),
     transfer_fn=dc.RatioTransfer(
-        input_resources={steam: 1.0},
+        input_resources={steam: 2.5},
         output_resources={elec: 1.0},
     ),
 )
