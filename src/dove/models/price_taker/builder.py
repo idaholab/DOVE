@@ -2,7 +2,7 @@
 # ALL RIGHTS RESERVED
 """
 ``dove.models.price_taker.builder``
-========================
+===================================
 
 Price Taker Builder Module
 
@@ -96,9 +96,10 @@ class PriceTakerBuilder(BaseModelBuilder):
         Parameters
         ----------
         **kw : Any
-            Keyword arguments for the solver configuration.
-            - solver : str, optional
-                The solver to use for optimization, default is 'cbc'.
+            Keyword arguments for the solver configuration. Recognized keys:
+
+            - ``solver`` : str, optional -- the solver to use for optimization
+              (default ``"cbc"``).
 
         Returns
         -------

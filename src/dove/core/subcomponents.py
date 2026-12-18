@@ -350,6 +350,7 @@ class Port(Subcomponent):
 
         Raises ValueError unless the shared envelope checks pass (see
         ``Subcomponent._validate_envelope``) and, in addition:
+
           - ``ramp_limit`` lies in [0, 1] and ``ramp_freq`` is a non-negative int,
           - ramp settings are not applied to a flow with no nameplate (capacity/profile),
           - the minimum never exceeds the maximum at any timestep.
@@ -441,6 +442,7 @@ class Reservoir(Subcomponent):
 
         Raises ValueError unless the shared envelope checks pass (see
         ``Subcomponent._validate_envelope``) and, in addition:
+
           - a level ``capacity`` is present (a reservoir must say how much it
             holds; port rates are separate and optional),
           - an absolute ``profile`` is NOT used (reservoir profiles are not yet

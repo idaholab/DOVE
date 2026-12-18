@@ -34,6 +34,14 @@ dove.core.resource module
    :show-inheritance:
    :undoc-members:
 
+dove.core.subcomponents module
+------------------------------
+
+.. automodule:: dove.core.subcomponents
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 dove.core.system module
 -----------------------
 
