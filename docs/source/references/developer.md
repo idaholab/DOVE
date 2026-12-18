@@ -105,6 +105,24 @@ uv run pytest --cov
 
 ---
 
+## 📖 Building the Documentation
+
+The documentation is built with [Sphinx](https://www.sphinx-doc.org/). All required tools (Sphinx, the theme, and extensions) are in the `dev` dependency group, so `uv sync` already installs them.
+
+1. **Build the HTML site** from the `docs/` directory:
+```bash
+uv run make html
+```
+This renders `docs/source` into `docs/build/html`.
+
+2. **Preview it** by opening `docs/build/html/index.html` in a browser. Re-run the build and refresh after each edit.
+
+```{note}
+The public site at <https://idaholab.github.io/DOVE> only redeploys on a tagged release, so changes on a branch won't appear online until they are merged and released. Build locally to preview them in the meantime.
+```
+
+---
+
 ## 📝 Commit Your Changes
 
 Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for clear and consistent commit messages.
@@ -152,6 +170,7 @@ git push origin feature/your-feature-name
   | Format code             | `uv run ruff format .`                 |
   | Run tests               | `uv run pytest`                        |
   | Run tests with coverage | `uv run pytest --cov`                  |
+  | Build the documentation | `uv run make html` (from `docs/`)      |
   | Commit changes          | `uv run cz commit`                     |
   | Push branch to remote   | `git push origin feature/your-feature` |
 
