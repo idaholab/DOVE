@@ -14,7 +14,7 @@ in turn described by **Subcomponents** — Ports and Reservoirs — which carry 
 - **Subcomponents** describe a component's individual flows. A **Port** represents one flow of a resource into or out of a component and carries that flow's limits (e.g. `capacity`, `capacity_factor`, `profile`). A component has at most one flow per resource and direction. A **Reservoir** (Storage only) describes the stored inventory — its `capacity` and round-trip efficiency (`rte`).
 - **Systems** each contain a set of Resources and a set of Components and are responsible for solving the optimization problem. Systems also take an argument to specify the time window over which the optimization should run. Usually only one system is created for each dispatch problem.
 
-Components are built with the factory functions `source`, `sink`, `converter`, and `storage`. You pass a `Port` (as `flow` or `principal`) to set a flow's limits, and a `Reservoir` to `storage` to size its inventory. The example below shows each of these in use.
+Each kind of component is created by calling a function of the same name — `source`, `sink`, `converter`, or `storage`. You set a component's flow limits by giving it a `Port`, and a storage component's size with a `Reservoir`. The example below shows each of these in use.
 
 Consider a simple energy system with a nuclear power plant and generator, wind turbines, and battery storage, connected to a grid. The resource flow for this system is shown below:
 
@@ -33,7 +33,7 @@ Dispatch for this system can be economically optimized using DOVE in a python sc
 
 Here are the formatted, complete results from this script:
 ```{csv-table} Formatted Results from CSV
-   :file: ../../../examples/simple_demo.csv
+   :file: ../../../examples/output/simple_demo.csv
    :header-rows: 1
 ```
 
